@@ -1,0 +1,11 @@
+## Interface: 120100, 120105, 120107, 16001, 11508, 11509
+## Title: WoW Nameplates
+## Notes: High-visibility player/enemy nameplates and color-coded NPC role subtitles for WoW Classic Forever.
+## Author: GreenBrickSoftware
+## Version: 0.1.0
+## X-License: MIT
+## SavedVariables: WoWNameplatesDB
+
+Core.lua
+Nameplates.lua
+Options.lua

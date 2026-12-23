@@ -1,0 +1,19 @@
+# OS / Editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Packaging / build artifacts
+*.zip
+.release/
+dist/
+build/
+
+# Logs / temporary files
+*.log
+*.tmp
