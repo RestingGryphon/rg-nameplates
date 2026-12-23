@@ -2,7 +2,7 @@
 ## Title: WoW Nameplates
 ## Notes: High-visibility player/enemy nameplates and color-coded NPC role subtitles for WoW Classic Forever.
 ## Author: GreenBrickSoftware
-## Version: 0.1.0
+## Version: 0.1.1
 ## X-License: MIT
 ## SavedVariables: WoWNameplatesDB
 

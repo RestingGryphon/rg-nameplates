@@ -1,18 +1,20 @@
 local _, ns = ...
 
-local BAR_TEXTURE = "Interface\\Buttons\\WHITE8X8"
+local BAR_TEXTURE = "Interface\\TargetingFrame\\UI-StatusBar"
+local FLAT_TEXTURE = "Interface\\Buttons\\WHITE8X8"
 local FONT_PATH = STANDARD_TEXT_FONT or "Fonts\\FRIZQT__.TTF"
 local RAID_ICON_TEXTURE = "Interface\\TargetingFrame\\UI-RaidTargetingIcons"
 
--- Weak tables avoid mutating Blizzard's protected plate.UnitFrame with custom keys
+-- Weak tables avoid mutating Blizzard's protected plate / plate.UnitFrame with custom keys
 local plateOverlays = setmetatable({}, { __mode = "k" })
 local suppressedUnitFrames = setmetatable({}, { __mode = "k" })
 local hookedUnitFrames = setmetatable({}, { __mode = "k" })
 local unitToPlate = {}
 local suppressingAlpha = false
+local compactVisibleHooked = false
 
 --------------------------------------------------------------------------------
--- Formatting & Color Helpers
+-- Formatting & Color Helpers (1.15.x + 12.x Secret-Value Safe)
 --------------------------------------------------------------------------------
 local function FormatShortNumber(value)
     if not value then
@@ -26,16 +28,9 @@ local function FormatShortNumber(value)
     return tostring(math.floor(value + 0.5))
 end
 
-local function ColorToHex(r, g, b)
-    local cr = math.max(0, math.min(255, math.floor((r or 1) * 255 + 0.5)))
-    local cg = math.max(0, math.min(255, math.floor((g or 1) * 255 + 0.5)))
-    local cb = math.max(0, math.min(255, math.floor((b or 1) * 255 + 0.5)))
-    return string.format("%02x%02x%02x", cr, cg, cb)
-end
-
 local function GetLevelColor(level)
     if not level or level < 0 then
-        return 1.00, 0.20, 0.20
+        return 1.00, 0.25, 0.25
     end
     if GetCreatureDifficultyColor then
         local c = GetCreatureDifficultyColor(level)
@@ -53,57 +48,68 @@ local function GetLevelColor(level)
 end
 
 local function GetUnitBarColor(unit, db)
-    if UnitIsTapDenied and UnitIsTapDenied(unit) then
-        return 0.52, 0.52, 0.55
+    if UnitIsTapDenied then
+        local tapped = UnitIsTapDenied(unit)
+        if ns:CanAccess(tapped) and tapped then
+            return 0.48, 0.48, 0.52
+        end
     end
 
-    if UnitIsPlayer(unit) then
+    local isPlayer = UnitIsPlayer(unit)
+    if ns:CanAccess(isPlayer) and isPlayer then
         if db.classColorPlayers then
             local _, classToken = UnitClass(unit)
-            local classColors = CUSTOM_CLASS_COLORS or RAID_CLASS_COLORS
-            local c = classToken and classColors and classColors[classToken]
-            if c then
-                return c.r, c.g, c.b
+            if ns:CanAccess(classToken) and classToken then
+                local classColors = CUSTOM_CLASS_COLORS or RAID_CLASS_COLORS
+                local c = classColors and classColors[classToken]
+                if c then
+                    return c.r, c.g, c.b
+                end
             end
         end
-        if UnitIsFriend("player", unit) then
-            return 0.24, 0.78, 0.34
+        local isFriend = UnitIsFriend("player", unit)
+        if ns:CanAccess(isFriend) and isFriend then
+            return 0.22, 0.78, 0.36
         end
-        return 0.88, 0.18, 0.18
+        return 0.84, 0.20, 0.20
     end
 
     local reaction = UnitReaction(unit, "player")
-    if reaction then
+    if ns:CanAccess(reaction) and reaction then
         if reaction <= 3 then
-            return 0.86, 0.18, 0.18 -- Hostile / Unfriendly
+            return 0.84, 0.20, 0.20 -- Hostile / Unfriendly
         elseif reaction == 4 then
-            return 0.95, 0.80, 0.15 -- Neutral
+            return 0.92, 0.78, 0.18 -- Neutral
         else
-            return 0.22, 0.82, 0.32 -- Friendly NPC
+            return 0.22, 0.78, 0.36 -- Friendly NPC
         end
     end
 
-    if UnitCanAttack("player", unit) then
-        return 0.86, 0.18, 0.18
+    local canAttack = UnitCanAttack("player", unit)
+    if ns:CanAccess(canAttack) and canAttack then
+        return 0.84, 0.20, 0.20
     end
-    return 0.22, 0.82, 0.32
+    return 0.22, 0.78, 0.36
 end
 
 local function IsFriendlyTownNPC(unit)
     if not unit or not UnitExists(unit) then
         return false
     end
-    if UnitIsPlayer(unit) then
+    local isPlayer = UnitIsPlayer(unit)
+    if not ns:CanAccess(isPlayer) or isPlayer then
         return false
     end
-    if UnitCanAttack("player", unit) then
+    local canAttack = UnitCanAttack("player", unit)
+    if not ns:CanAccess(canAttack) or canAttack then
         return false
     end
     local reaction = UnitReaction(unit, "player")
-    if reaction and reaction >= 5 then
-        return true
+    if ns:CanAccess(reaction) and reaction then
+        return reaction >= 5
     end
-    return UnitIsFriend("player", unit) and true or false
+    local isFriend = UnitIsFriend("player", unit)
+    return (ns:CanAccess(isFriend) and isFriend) and true or false
 end
 
 local function ShouldUseNameOnlyMode(unit, db)
@@ -114,47 +120,84 @@ local function ShouldUseNameOnlyMode(unit, db)
         return false
     end
     -- Switch friendly NPCs (e.g., guards or escorts) to full health bar during combat or when injured
-    if UnitAffectingCombat(unit) then
+    local inCombat = UnitAffectingCombat(unit)
+    if ns:CanAccess(inCombat) and inCombat then
         return false
     end
-    local maxHP = UnitHealthMax(unit) or 0
-    local curHP = UnitHealth(unit) or 0
-    if maxHP > 0 and curHP < maxHP then
+    local curHP = UnitHealth(unit)
+    local maxHP = UnitHealthMax(unit)
+    if ns:CanAccess(curHP) and ns:CanAccess(maxHP) and curHP and maxHP and maxHP > 0 and curHP < maxHP then
         return false
     end
     return true
 end
 
+local function ApplyVerticalGloss(tex, topAlpha, bottomAlpha)
+    tex:SetTexture(FLAT_TEXTURE)
+    if CreateColor and tex.SetGradient then
+        local ok = pcall(
+            tex.SetGradient,
+            tex,
+            "VERTICAL",
+            CreateColor(1, 1, 1, bottomAlpha),
+            CreateColor(1, 1, 1, topAlpha)
+        )
+        if ok then
+            return
+        end
+    end
+    tex:SetColorTexture(1, 1, 1, (topAlpha + bottomAlpha) * 0.5)
+end
+
+local function ApplyVerticalShadow(tex, topAlpha, bottomAlpha)
+    tex:SetTexture(FLAT_TEXTURE)
+    if CreateColor and tex.SetGradient then
+        local ok = pcall(
+            tex.SetGradient,
+            tex,
+            "VERTICAL",
+            CreateColor(0, 0, 0, bottomAlpha),
+            CreateColor(0, 0, 0, topAlpha)
+        )
+        if ok then
+            return
+        end
+    end
+    tex:SetColorTexture(0, 0, 0, (topAlpha + bottomAlpha) * 0.5)
+end
+
 --------------------------------------------------------------------------------
--- Pixel-Crisp 1px Border Builder (No BackdropTemplate Required)
+-- Pixel-Crisp Edge-Texture Border Builder (No BackdropTemplate Required)
 --------------------------------------------------------------------------------
-local function CreateBorder(parent, thickness, r, g, b, a, layer, subLevel)
+local function CreateBorder(parent, thickness, offset, r, g, b, a, layer, subLevel)
     local border = {}
     local drawLayer = layer or "BORDER"
     local drawSub = subLevel or 0
+    local inner = offset or 0
+    local outer = inner + thickness
 
     local top = parent:CreateTexture(nil, drawLayer, nil, drawSub)
     top:SetColorTexture(r, g, b, a)
-    top:SetPoint("TOPLEFT", parent, "TOPLEFT", -thickness, thickness)
-    top:SetPoint("TOPRIGHT", parent, "TOPRIGHT", thickness, thickness)
+    top:SetPoint("TOPLEFT", parent, "TOPLEFT", -outer, outer)
+    top:SetPoint("TOPRIGHT", parent, "TOPRIGHT", outer, outer)
     top:SetHeight(thickness)
 
     local bottom = parent:CreateTexture(nil, drawLayer, nil, drawSub)
     bottom:SetColorTexture(r, g, b, a)
-    bottom:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", -thickness, -thickness)
-    bottom:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", thickness, -thickness)
+    bottom:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", -outer, -outer)
+    bottom:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", outer, -outer)
     bottom:SetHeight(thickness)
 
     local left = parent:CreateTexture(nil, drawLayer, nil, drawSub)
     left:SetColorTexture(r, g, b, a)
-    left:SetPoint("TOPLEFT", parent, "TOPLEFT", -thickness, 0)
-    left:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", -thickness, 0)
+    left:SetPoint("TOPLEFT", parent, "TOPLEFT", -outer, inner)
+    left:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", -outer, -inner)
     left:SetWidth(thickness)
 
     local right = parent:CreateTexture(nil, drawLayer, nil, drawSub)
     right:SetColorTexture(r, g, b, a)
-    right:SetPoint("TOPRIGHT", parent, "TOPRIGHT", thickness, 0)
-    right:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", thickness, 0)
+    right:SetPoint("TOPRIGHT", parent, "TOPRIGHT", outer, inner)
+    right:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", outer, -inner)
     right:SetWidth(thickness)
 
     border.top = top
@@ -182,6 +225,22 @@ end
 --------------------------------------------------------------------------------
 -- Combat-Safe Blizzard UnitFrame Suppression
 --------------------------------------------------------------------------------
+local function EnsureCompactVisibleHook()
+    if compactVisibleHooked then
+        return
+    end
+    if type(CompactUnitFrame_UpdateVisible) == "function" then
+        compactVisibleHooked = true
+        hooksecurefunc("CompactUnitFrame_UpdateVisible", function(frame)
+            if frame and suppressedUnitFrames[frame] and not frame:IsForbidden() then
+                suppressingAlpha = true
+                frame:SetAlpha(0)
+                suppressingAlpha = false
+            end
+        end)
+    end
+end
+
 local function SuppressBlizzardUnitFrame(plate, suppress)
     if not plate or plate:IsForbidden() then
         return
@@ -191,16 +250,20 @@ local function SuppressBlizzardUnitFrame(plate, suppress)
         return
     end
 
+    EnsureCompactVisibleHook()
+
     if not hookedUnitFrames[uf] then
         hookedUnitFrames[uf] = true
         hooksecurefunc(uf, "SetAlpha", function(self, alpha)
             if suppressingAlpha then
                 return
             end
-            if suppressedUnitFrames[self] and alpha ~= 0 and not self:IsForbidden() then
-                suppressingAlpha = true
-                self:SetAlpha(0)
-                suppressingAlpha = false
+            if suppressedUnitFrames[self] and not self:IsForbidden() then
+                if not ns:CanAccess(alpha) or alpha ~= 0 then
+                    suppressingAlpha = true
+                    self:SetAlpha(0)
+                    suppressingAlpha = false
+                end
             end
         end)
         hooksecurefunc(uf, "Show", function(self)
@@ -272,8 +335,12 @@ end
 local function CreateOverlay(plate)
     local overlay = CreateFrame("Frame", nil, plate)
     overlay:EnableMouse(false)
+    if overlay.SetIgnoreParentAlpha then
+        overlay:SetIgnoreParentAlpha(false)
+    end
     overlay:SetPoint("CENTER", plate, "CENTER", 0, 0)
-    overlay:SetSize(140, 48)
+    overlay:SetSize(156, 50)
+    overlay:SetAlpha(1)
     overlay:Hide()
 
     -- Health Bar
@@ -281,62 +348,83 @@ local function CreateOverlay(plate)
     hb:EnableMouse(false)
     hb:SetStatusBarTexture(BAR_TEXTURE)
     hb:SetPoint("CENTER", overlay, "CENTER", 0, 0)
-    hb:SetSize(128, 12)
+    hb:SetSize(132, 13)
     hb:SetMinMaxValues(0, 1)
     hb:SetValue(1)
 
     local hbBg = hb:CreateTexture(nil, "BACKGROUND")
     hbBg:SetAllPoints(hb)
-    hbBg:SetColorTexture(0.06, 0.06, 0.08, 0.88)
+    hbBg:SetColorTexture(0.08, 0.08, 0.10, 0.85)
 
-    local hbSheen = hb:CreateTexture(nil, "ARTWORK", nil, 1)
-    hbSheen:SetPoint("TOPLEFT", hb, "TOPLEFT", 0, 0)
-    hbSheen:SetPoint("TOPRIGHT", hb, "TOPRIGHT", 0, 0)
-    hbSheen:SetHeight(5)
-    hbSheen:SetColorTexture(1, 1, 1, 0.11)
+    -- Subtle top gloss highlight + bottom shadow for clean modern depth
+    local hbGloss = hb:CreateTexture(nil, "ARTWORK", nil, 1)
+    hbGloss:SetPoint("TOPLEFT", hb, "TOPLEFT", 0, 0)
+    hbGloss:SetPoint("TOPRIGHT", hb, "TOPRIGHT", 0, 0)
+    hbGloss:SetHeight(6)
+    ApplyVerticalGloss(hbGloss, 0.16, 0.02)
 
-    hb.border = CreateBorder(hb, 1, 0, 0, 0, 0.95, "OVERLAY", 1)
+    local hbShadow = hb:CreateTexture(nil, "ARTWORK", nil, 1)
+    hbShadow:SetPoint("BOTTOMLEFT", hb, "BOTTOMLEFT", 0, 0)
+    hbShadow:SetPoint("BOTTOMRIGHT", hb, "BOTTOMRIGHT", 0, 0)
+    hbShadow:SetHeight(3)
+    ApplyVerticalShadow(hbShadow, 0.0, 0.24)
 
-    -- Target Highlight Border (2px outside health bar)
-    local targetBorder = CreateBorder(hb, 2, 1.00, 0.92, 0.35, 0.95, "OVERLAY", 2)
+    -- Crisp 1px solid black outer border
+    hb.border = CreateBorder(hb, 1, 0, 0.00, 0.00, 0.00, 0.96, "OVERLAY", 1)
+
+    -- Crisp 1px bright warm-white/gold outer target glow (outside the 1px black hairline)
+    local targetBorder = CreateBorder(hb, 1, 1, 1.00, 0.95, 0.72, 0.95, "OVERLAY", 2)
     targetBorder:SetShown(false)
 
     -- Health Text
     local healthText = hb:CreateFontString(nil, "OVERLAY")
-    healthText:SetFont(FONT_PATH, 10, "OUTLINE")
+    healthText:SetFont(FONT_PATH, 9, "OUTLINE")
     healthText:SetPoint("CENTER", hb, "CENTER", 0, 0)
-    healthText:SetTextColor(1, 1, 1, 1)
+    healthText:SetTextColor(0.97, 0.97, 0.98, 1)
     healthText:SetShadowOffset(1, -1)
-    healthText:SetShadowColor(0, 0, 0, 0.9)
+    healthText:SetShadowColor(0, 0, 0, 0.85)
 
-    -- Name Text
+    -- Unit Name Text (separate from levelText so secret UnitName strings render cleanly)
     local nameText = overlay:CreateFontString(nil, "OVERLAY")
-    nameText:SetFont(FONT_PATH, 12, "OUTLINE")
+    nameText:SetFont(FONT_PATH, 11, "OUTLINE")
     nameText:SetJustifyH("CENTER")
     nameText:SetWordWrap(false)
     nameText:SetShadowOffset(1, -1)
-    nameText:SetShadowColor(0, 0, 0, 0.95)
+    nameText:SetShadowColor(0, 0, 0, 0.90)
+
+    -- Compact Difficulty-Colored Level + Elite/Rare Tag
+    local levelText = overlay:CreateFontString(nil, "OVERLAY")
+    levelText:SetFont(FONT_PATH, 10, "OUTLINE")
+    levelText:SetJustifyH("RIGHT")
+    levelText:SetWordWrap(false)
+    levelText:SetShadowOffset(1, -1)
+    levelText:SetShadowColor(0, 0, 0, 0.90)
+    levelText:Hide()
 
     -- Subtitle / Role / Guild Text
     local subtitleText = overlay:CreateFontString(nil, "OVERLAY")
-    subtitleText:SetFont(FONT_PATH, 11, "OUTLINE")
+    subtitleText:SetFont(FONT_PATH, 10, "OUTLINE")
     subtitleText:SetJustifyH("CENTER")
     subtitleText:SetWordWrap(false)
     subtitleText:SetShadowOffset(1, -1)
-    subtitleText:SetShadowColor(0, 0, 0, 0.95)
+    subtitleText:SetShadowColor(0, 0, 0, 0.90)
     subtitleText:Hide()
 
-    -- Subtle Target Arrows (>  <)
+    -- Crisp Target Chevrons (>  <)
     local targetArrowLeft = overlay:CreateFontString(nil, "OVERLAY")
-    targetArrowLeft:SetFont(FONT_PATH, 13, "OUTLINE")
+    targetArrowLeft:SetFont(FONT_PATH, 12, "OUTLINE")
     targetArrowLeft:SetText(">")
-    targetArrowLeft:SetTextColor(1.00, 0.85, 0.15, 1)
+    targetArrowLeft:SetTextColor(1.00, 0.88, 0.32, 1)
+    targetArrowLeft:SetShadowOffset(1, -1)
+    targetArrowLeft:SetShadowColor(0, 0, 0, 0.90)
     targetArrowLeft:Hide()
 
     local targetArrowRight = overlay:CreateFontString(nil, "OVERLAY")
-    targetArrowRight:SetFont(FONT_PATH, 13, "OUTLINE")
+    targetArrowRight:SetFont(FONT_PATH, 12, "OUTLINE")
     targetArrowRight:SetText("<")
-    targetArrowRight:SetTextColor(1.00, 0.85, 0.15, 1)
+    targetArrowRight:SetTextColor(1.00, 0.88, 0.32, 1)
+    targetArrowRight:SetShadowOffset(1, -1)
+    targetArrowRight:SetShadowColor(0, 0, 0, 0.90)
     targetArrowRight:Hide()
 
     -- Raid Target Icon
@@ -345,26 +433,32 @@ local function CreateOverlay(plate)
     raidIcon:SetTexture(RAID_ICON_TEXTURE)
     raidIcon:Hide()
 
-    -- Cast Bar
+    -- Cast Bar (neatly tucked 2px below the health bar)
     local cb = CreateFrame("StatusBar", nil, overlay)
     cb:EnableMouse(false)
     cb:SetStatusBarTexture(BAR_TEXTURE)
-    cb:SetSize(128, 10)
+    cb:SetSize(132, 10)
     cb:SetMinMaxValues(0, 1)
     cb:SetValue(0)
     cb:Hide()
 
     local cbBg = cb:CreateTexture(nil, "BACKGROUND")
     cbBg:SetAllPoints(cb)
-    cbBg:SetColorTexture(0.05, 0.05, 0.07, 0.90)
+    cbBg:SetColorTexture(0.08, 0.08, 0.10, 0.88)
 
-    cb.border = CreateBorder(cb, 1, 0, 0, 0, 0.95, "OVERLAY", 1)
+    local cbGloss = cb:CreateTexture(nil, "ARTWORK", nil, 1)
+    cbGloss:SetPoint("TOPLEFT", cb, "TOPLEFT", 0, 0)
+    cbGloss:SetPoint("TOPRIGHT", cb, "TOPRIGHT", 0, 0)
+    cbGloss:SetHeight(4)
+    ApplyVerticalGloss(cbGloss, 0.14, 0.02)
+
+    cb.border = CreateBorder(cb, 1, 0, 0.00, 0.00, 0.00, 0.96, "OVERLAY", 1)
 
     local iconFrame = CreateFrame("Frame", nil, cb)
     iconFrame:EnableMouse(false)
     iconFrame:SetSize(12, 12)
-    iconFrame:SetPoint("RIGHT", cb, "LEFT", -3, 0)
-    iconFrame.border = CreateBorder(iconFrame, 1, 0, 0, 0, 0.95, "OVERLAY", 1)
+    iconFrame:SetPoint("RIGHT", cb, "LEFT", -2, 0)
+    iconFrame.border = CreateBorder(iconFrame, 1, 0, 0.00, 0.00, 0.00, 0.96, "OVERLAY", 1)
 
     local cbIcon = iconFrame:CreateTexture(nil, "ARTWORK")
     cbIcon:SetAllPoints(iconFrame)
@@ -376,13 +470,17 @@ local function CreateOverlay(plate)
     cbSpellText:SetPoint("RIGHT", cb, "RIGHT", -28, 0)
     cbSpellText:SetJustifyH("LEFT")
     cbSpellText:SetWordWrap(false)
-    cbSpellText:SetTextColor(1, 1, 1, 1)
+    cbSpellText:SetTextColor(0.98, 0.98, 0.98, 1)
+    cbSpellText:SetShadowOffset(1, -1)
+    cbSpellText:SetShadowColor(0, 0, 0, 0.85)
 
     local cbTimeText = cb:CreateFontString(nil, "OVERLAY")
     cbTimeText:SetFont(FONT_PATH, 9, "OUTLINE")
     cbTimeText:SetPoint("RIGHT", cb, "RIGHT", -3, 0)
     cbTimeText:SetJustifyH("RIGHT")
-    cbTimeText:SetTextColor(1, 1, 1, 1)
+    cbTimeText:SetTextColor(0.98, 0.98, 0.98, 1)
+    cbTimeText:SetShadowOffset(1, -1)
+    cbTimeText:SetShadowColor(0, 0, 0, 0.85)
 
     cb.iconFrame = iconFrame
     cb.icon = cbIcon
@@ -390,37 +488,108 @@ local function CreateOverlay(plate)
     cb.timeText = cbTimeText
 
     overlay.healthBar = hb
-    overlay.healthSheen = hbSheen
+    overlay.healthGloss = hbGloss
+    overlay.healthShadow = hbShadow
     overlay.targetBorder = targetBorder
     overlay.healthText = healthText
     overlay.nameText = nameText
+    overlay.levelText = levelText
     overlay.subtitleText = subtitleText
     overlay.targetArrowLeft = targetArrowLeft
     overlay.targetArrowRight = targetArrowRight
     overlay.raidIcon = raidIcon
     overlay.castBar = cb
-    overlay.baseFrameLevel = overlay:GetFrameLevel()
+    overlay.baseFrameLevel = (plate:GetFrameLevel() or 1) + 8
+    overlay:SetFrameLevel(overlay.baseFrameLevel)
 
+    -- Store exclusively in our weak table; never write custom keys onto Blizzard's plate frame
     plateOverlays[plate] = overlay
-    if not plate:IsForbidden() then
-        plate.WoWNameplatesFrame = overlay
-    end
     return overlay
 end
 
 --------------------------------------------------------------------------------
--- Overlay Update Functions
+-- Overlay Update Functions (1.15.x + 12.x Secret-Value Safe)
 --------------------------------------------------------------------------------
-local function UpdateHealth(overlay, unit, db)
-    local curHP = UnitHealth(unit) or 0
-    local maxHP = UnitHealthMax(unit) or 1
-    if maxHP <= 0 then
-        maxHP = 1
+local function SetSecretHealthText(healthText, unit, curHP, mode)
+    if mode == "CURRENT" then
+        if AbbreviateNumbers then
+            local ok, abbr = pcall(AbbreviateNumbers, curHP)
+            if ok and abbr ~= nil then
+                healthText:SetText(abbr)
+                healthText:Show()
+                return
+            end
+        end
+        local ok = pcall(healthText.SetFormattedText, healthText, "%s", curHP)
+        if ok then
+            healthText:Show()
+        else
+            healthText:SetText("")
+            healthText:Hide()
+        end
+        return
     end
 
+    -- PERCENT or BOTH using Blizzard's 12.x secret-safe UnitHealthPercent + CurveConstants.ScaleTo100
+    local pctVal = nil
+    if UnitHealthPercent then
+        if CurveConstants and CurveConstants.ScaleTo100 then
+            local ok, v = pcall(UnitHealthPercent, unit, true, CurveConstants.ScaleTo100)
+            if ok and v ~= nil then
+                pctVal = v
+            else
+                ok, v = pcall(UnitHealthPercent, unit, false, CurveConstants.ScaleTo100)
+                if ok and v ~= nil then
+                    pctVal = v
+                end
+            end
+        else
+            local ok, v = pcall(UnitHealthPercent, unit)
+            if ok and v ~= nil then
+                pctVal = v
+            end
+        end
+    end
+
+    if mode == "BOTH" and pctVal ~= nil and AbbreviateNumbers then
+        local okAbbr, abbr = pcall(AbbreviateNumbers, curHP)
+        if okAbbr and abbr ~= nil then
+            local okFmt = pcall(healthText.SetFormattedText, healthText, "%s (%.0f%%)", abbr, pctVal)
+            if okFmt then
+                healthText:Show()
+                return
+            end
+        end
+    end
+
+    if pctVal ~= nil then
+        local okFmt = pcall(healthText.SetFormattedText, healthText, "%.0f%%", pctVal)
+        if okFmt then
+            healthText:Show()
+            return
+        end
+    end
+
+    healthText:SetText("")
+    healthText:Hide()
+end
+
+local function UpdateHealth(overlay, unit, db)
+    local curHP = UnitHealth(unit)
+    local maxHP = UnitHealthMax(unit)
     local hb = overlay.healthBar
-    hb:SetMinMaxValues(0, maxHP)
-    hb:SetValue(curHP)
+
+    local isSecretHP = (not ns:CanAccess(curHP)) or (not ns:CanAccess(maxHP))
+    if isSecretHP then
+        -- StatusBar natively accepts secret values in WoW 12.0+
+        hb:SetMinMaxValues(0, maxHP)
+        hb:SetValue(curHP)
+    else
+        curHP = curHP or 0
+        maxHP = (maxHP and maxHP > 0) and maxHP or 1
+        hb:SetMinMaxValues(0, maxHP)
+        hb:SetValue(curHP)
+    end
 
     local r, g, b = GetUnitBarColor(unit, db)
     hb:SetStatusBarColor(r, g, b, 1)
@@ -429,6 +598,11 @@ local function UpdateHealth(overlay, unit, db)
     if mode == "NONE" then
         overlay.healthText:SetText("")
         overlay.healthText:Hide()
+        return
+    end
+
+    if isSecretHP then
+        SetSecretHealthText(overlay.healthText, unit, curHP, mode)
     else
         local pct = math.floor((curHP / maxHP) * 100 + 0.5)
         if mode == "PERCENT" then
@@ -446,7 +620,7 @@ end
 
 local function UpdateRaidIcon(overlay, unit)
     local index = GetRaidTargetIndex and GetRaidTargetIndex(unit)
-    if index and index >= 1 and index <= 8 then
+    if ns:CanAccess(index) and type(index) == "number" and index >= 1 and index <= 8 then
         if SetRaidTargetIconTexture then
             SetRaidTargetIconTexture(overlay.raidIcon, index)
         else
@@ -467,82 +641,133 @@ local function UpdateCastBar(overlay, unit, db)
         return
     end
 
-    local name, _, texture, startTimeMS, endTimeMS, _, _, notInterruptible
+    local name, texture, startTimeMS, endTimeMS, notInterruptible
     local isChannel = false
 
     if UnitCastingInfo then
-        name, _, texture, startTimeMS, endTimeMS, _, _, notInterruptible = UnitCastingInfo(unit)
+        local cName, _, cTex, cStart, cEnd, _, _, cNotInt = UnitCastingInfo(unit)
+        if ns:IsSecret(cName) or cName ~= nil then
+            name, texture, startTimeMS, endTimeMS, notInterruptible = cName, cTex, cStart, cEnd, cNotInt
+        end
     end
-    if not name and UnitChannelInfo then
-        name, _, texture, startTimeMS, endTimeMS, _, notInterruptible = UnitChannelInfo(unit)
-        if name then
+    if not ns:IsSecret(name) and name == nil and UnitChannelInfo then
+        local chName, _, chTex, chStart, chEnd, _, chNotInt = UnitChannelInfo(unit)
+        if ns:IsSecret(chName) or chName ~= nil then
+            name, texture, startTimeMS, endTimeMS, notInterruptible = chName, chTex, chStart, chEnd, chNotInt
             isChannel = true
         end
     end
 
-    if not name or not startTimeMS or not endTimeMS or endTimeMS <= startTimeMS then
+    if not ns:IsSecret(name) and name == nil then
         StopCastBar(overlay)
         return
     end
 
-    local duration = (endTimeMS - startTimeMS) / 1000
-    cb.casting = not isChannel
-    cb.channeling = isChannel
-    cb.startTimeMS = startTimeMS
-    cb.endTimeMS = endTimeMS
-
-    cb:SetMinMaxValues(0, duration)
-    if notInterruptible then
-        cb:SetStatusBarColor(0.62, 0.62, 0.68, 1)
+    -- Bar color: amber (interruptible), azure (channel), muted crimson-gray (non-interruptible)
+    if ns:CanAccess(notInterruptible) and notInterruptible then
+        cb:SetStatusBarColor(0.68, 0.34, 0.36, 1)
     elseif isChannel then
-        cb:SetStatusBarColor(0.22, 0.70, 0.96, 1)
+        cb:SetStatusBarColor(0.26, 0.72, 0.96, 1)
     else
-        cb:SetStatusBarColor(0.96, 0.72, 0.14, 1)
+        cb:SetStatusBarColor(0.96, 0.70, 0.14, 1)
     end
 
-    if texture then
+    -- Icon (SetTexture accepts secret texture IDs in 12.x; avoid boolean test if secret)
+    if ns:IsSecret(texture) or texture ~= nil then
         cb.icon:SetTexture(texture)
         cb.iconFrame:Show()
     else
         cb.iconFrame:Hide()
     end
 
+    -- Spell name (FontString:SetText accepts secret strings natively)
     cb.spellText:SetText(name)
-    CastBarOnUpdate(cb)
-    cb:SetScript("OnUpdate", CastBarOnUpdate)
-    cb:Show()
+
+    -- Timing: exact OnUpdate when start/end are accessible; native duration object fallback if secret
+    if ns:CanAccess(startTimeMS) and ns:CanAccess(endTimeMS)
+        and type(startTimeMS) == "number" and type(endTimeMS) == "number"
+        and endTimeMS > startTimeMS
+    then
+        local duration = (endTimeMS - startTimeMS) / 1000
+        cb.casting = not isChannel
+        cb.channeling = isChannel
+        cb.startTimeMS = startTimeMS
+        cb.endTimeMS = endTimeMS
+
+        cb:SetMinMaxValues(0, duration)
+        CastBarOnUpdate(cb)
+        cb:SetScript("OnUpdate", CastBarOnUpdate)
+        cb:Show()
+    else
+        cb.casting = false
+        cb.channeling = false
+        cb:SetScript("OnUpdate", nil)
+        cb.timeText:SetText("")
+
+        local durationObj = nil
+        if isChannel and UnitChannelDuration then
+            local ok, d = pcall(UnitChannelDuration, unit)
+            if ok then
+                durationObj = d
+            end
+        elseif (not isChannel) and UnitCastingDuration then
+            local ok, d = pcall(UnitCastingDuration, unit)
+            if ok then
+                durationObj = d
+            end
+        end
+
+        if durationObj and cb.SetTimerDuration then
+            local ok = pcall(cb.SetTimerDuration, cb, durationObj)
+            if ok then
+                cb:Show()
+                return
+            end
+        end
+
+        -- Fallback: show static cast bar with spell name if timing is fully secret
+        cb:SetMinMaxValues(0, 1)
+        cb:SetValue(1)
+        cb:Show()
+    end
 end
 
 local function UpdateTargetState(overlay, unit, db)
     local hasTarget = UnitExists("target")
-    local isTarget = hasTarget and UnitIsUnit(unit, "target")
+    local isTarget = false
+    if hasTarget then
+        local eq = UnitIsUnit(unit, "target")
+        if ns:CanAccess(eq) and eq then
+            isTarget = true
+        end
+    end
     local baseScale = db.plateScale or 1.0
 
     if isTarget then
         overlay:SetAlpha(1.0)
         if db.targetHighlight then
-            local boost = db.targetScaleBoost or 1.12
+            local boost = db.targetScaleBoost or 1.06
             overlay:SetScale(baseScale * boost)
             overlay.targetBorder:SetShown(not overlay.isNameOnly)
             overlay.targetArrowLeft:Show()
             overlay.targetArrowRight:Show()
-            overlay:SetFrameLevel((overlay.baseFrameLevel or 1) + 12)
+            overlay:SetFrameLevel((overlay.baseFrameLevel or 10) + 18)
         else
             overlay:SetScale(baseScale)
             overlay.targetBorder:SetShown(false)
             overlay.targetArrowLeft:Hide()
             overlay.targetArrowRight:Hide()
-            overlay:SetFrameLevel(overlay.baseFrameLevel or 1)
+            overlay:SetFrameLevel(overlay.baseFrameLevel or 10)
         end
     else
         overlay:SetScale(baseScale)
         overlay.targetBorder:SetShown(false)
         overlay.targetArrowLeft:Hide()
         overlay.targetArrowRight:Hide()
-        overlay:SetFrameLevel(overlay.baseFrameLevel or 1)
+        overlay:SetFrameLevel(overlay.baseFrameLevel or 10)
 
         if hasTarget and db.targetHighlight then
-            overlay:SetAlpha(db.nonTargetAlpha or 0.65)
+            overlay:SetAlpha(db.nonTargetAlpha or 0.82)
         else
             overlay:SetAlpha(1.0)
         end
@@ -550,12 +775,13 @@ local function UpdateTargetState(overlay, unit, db)
 end
 
 local function ResolveSubtitle(unit, db)
-    if UnitIsPlayer(unit) then
+    local isPlayer = UnitIsPlayer(unit)
+    if ns:CanAccess(isPlayer) and isPlayer then
         if not db.showPlayerGuilds then
             return nil, nil
         end
         local guildName = GetGuildInfo and GetGuildInfo(unit)
-        if guildName and guildName ~= "" then
+        if ns:CanAccess(guildName) and type(guildName) == "string" and guildName ~= "" then
             return "<" .. guildName .. ">", { r = 0.72, g = 0.78, b = 0.86 }
         end
         return nil, nil
@@ -566,7 +792,7 @@ local function ResolveSubtitle(unit, db)
     end
 
     local subtitle = ns:GetNPCSubtitle(unit)
-    if not subtitle or subtitle == "" then
+    if not ns:CanAccess(subtitle) or type(subtitle) ~= "string" or subtitle == "" then
         return nil, nil
     end
 
@@ -577,54 +803,81 @@ local function ResolveSubtitle(unit, db)
     return "<" .. subtitle .. ">", catInfo
 end
 
+local function UpdateLevelTag(overlay, unit, db, isNameOnly)
+    if not db.showLevel or isNameOnly then
+        overlay.levelText:SetText("")
+        overlay.levelText:Hide()
+        return false
+    end
+
+    local level = UnitLevel(unit)
+    local classification = UnitClassification and UnitClassification(unit) or "normal"
+    if not ns:CanAccess(level) then
+        overlay.levelText:SetText("")
+        overlay.levelText:Hide()
+        return false
+    end
+    if not ns:CanAccess(classification) then
+        classification = "normal"
+    end
+
+    level = level or -1
+    local levelTag
+    local lr, lg, lb = GetLevelColor(level)
+
+    if classification == "worldboss" or level < 0 then
+        levelTag = "??"
+        lr, lg, lb = 1.00, 0.25, 0.25
+    else
+        levelTag = tostring(level)
+        if classification == "elite" then
+            levelTag = levelTag .. "+"
+        elseif classification == "rareelite" then
+            levelTag = levelTag .. "R+"
+        elseif classification == "rare" then
+            levelTag = levelTag .. "R"
+        end
+    end
+
+    local nameSize = db.nameFontSize or 11
+    overlay.levelText:SetFont(FONT_PATH, math.max(9, nameSize - 1), "OUTLINE")
+    overlay.levelText:SetText(levelTag)
+    overlay.levelText:SetTextColor(lr, lg, lb, 1)
+    overlay.levelText:Show()
+    return true
+end
+
 local function UpdateNameAndLayout(overlay, unit, db)
     local isNameOnly = ShouldUseNameOnlyMode(unit, db)
     overlay.isNameOnly = isNameOnly
 
-    local barWidth = db.barWidth or 128
-    local barHeight = db.barHeight or 12
-    local castHeight = math.max(9, math.floor(barHeight * 0.85))
-    local nameSize = db.nameFontSize or 12
-    local subSize = db.subtitleFontSize or 11
-    local hpSize = db.healthFontSize or 10
+    local barWidth = db.barWidth or 132
+    local barHeight = db.barHeight or 13
+    local castHeight = math.max(9, math.floor(barHeight * 0.80))
+    local nameSize = db.nameFontSize or 11
+    local subSize = db.subtitleFontSize or 10
+    local hpSize = db.healthFontSize or 9
 
     overlay:SetSize(barWidth + 24, barHeight + 38)
     overlay.healthBar:SetSize(barWidth, barHeight)
-    overlay.healthSheen:SetHeight(math.max(2, math.floor(barHeight * 0.4)))
+    overlay.healthGloss:SetHeight(math.max(2, math.floor(barHeight * 0.45)))
+    overlay.healthShadow:SetHeight(math.max(2, math.floor(barHeight * 0.25)))
     overlay.healthText:SetFont(FONT_PATH, hpSize, "OUTLINE")
 
     overlay.castBar:SetSize(barWidth, castHeight)
     overlay.castBar.iconFrame:SetSize(castHeight + 2, castHeight + 2)
-    overlay.castBar.spellText:SetFont(FONT_PATH, math.max(8, hpSize - 1), "OUTLINE")
-    overlay.castBar.timeText:SetFont(FONT_PATH, math.max(8, hpSize - 1), "OUTLINE")
+    overlay.castBar.spellText:SetFont(FONT_PATH, math.max(8, hpSize), "OUTLINE")
+    overlay.castBar.timeText:SetFont(FONT_PATH, math.max(8, hpSize), "OUTLINE")
 
-    local rawName = UnitName(unit) or ""
+    local rawName = UnitName(unit)
     local isPlayer = UnitIsPlayer(unit)
-    local isTarget = UnitExists("target") and UnitIsUnit(unit, "target")
-
-    -- Build display name (with level + classification prefix in Full Mode)
-    local displayName = rawName
-    if db.showLevel and not isNameOnly then
-        local level = UnitLevel(unit) or -1
-        local classification = UnitClassification and UnitClassification(unit) or "normal"
-        local levelTag
-        local lr, lg, lb = GetLevelColor(level)
-
-        if classification == "worldboss" or level < 0 then
-            levelTag = "??"
-            lr, lg, lb = 1.00, 0.20, 0.20
-        else
-            levelTag = tostring(level)
-            if classification == "elite" then
-                levelTag = levelTag .. "+"
-            elseif classification == "rareelite" then
-                levelTag = levelTag .. "R+"
-            elseif classification == "rare" then
-                levelTag = levelTag .. "R"
-            end
+    local isPlayerClean = (ns:CanAccess(isPlayer) and isPlayer) and true or false
+    local isTarget = false
+    if UnitExists("target") then
+        local eq = UnitIsUnit(unit, "target")
+        if ns:CanAccess(eq) and eq then
+            isTarget = true
         end
-
-        displayName = string.format("|cff%s%s|r %s", ColorToHex(lr, lg, lb), levelTag, rawName)
     end
 
     -- Resolve subtitle (NPC role or player guild)
@@ -633,6 +886,7 @@ local function UpdateNameAndLayout(overlay, unit, db)
 
     -- Anchor & style based on Name-Only vs Full Nameplate mode
     overlay.nameText:ClearAllPoints()
+    overlay.levelText:ClearAllPoints()
     overlay.subtitleText:ClearAllPoints()
     overlay.targetArrowLeft:ClearAllPoints()
     overlay.targetArrowRight:ClearAllPoints()
@@ -641,18 +895,23 @@ local function UpdateNameAndLayout(overlay, unit, db)
 
     if isNameOnly then
         overlay.healthBar:Hide()
+        overlay.levelText:Hide()
         overlay.nameText:SetFont(FONT_PATH, nameSize + 1, "OUTLINE")
         overlay.nameText:SetWidth(0)
-        overlay.nameText:SetText(displayName)
+        if ns:IsSecret(rawName) or rawName ~= nil then
+            overlay.nameText:SetText(rawName)
+        else
+            overlay.nameText:SetText("")
+        end
         if isTarget then
             overlay.nameText:SetTextColor(1.00, 1.00, 1.00, 1)
         else
-            overlay.nameText:SetTextColor(0.42, 0.96, 0.50, 1)
+            overlay.nameText:SetTextColor(0.46, 0.95, 0.54, 1)
         end
 
         if hasSubtitle then
             overlay.nameText:SetPoint("BOTTOM", overlay, "CENTER", 0, 1)
-            overlay.subtitleText:SetFont(FONT_PATH, subSize + 1, "OUTLINE")
+            overlay.subtitleText:SetFont(FONT_PATH, subSize, "OUTLINE")
             overlay.subtitleText:SetWidth(0)
             overlay.subtitleText:SetText(subtitleDisplay)
             overlay.subtitleText:SetTextColor(subColor.r, subColor.g, subColor.b, 1)
@@ -673,32 +932,43 @@ local function UpdateNameAndLayout(overlay, unit, db)
         overlay.healthBar:Show()
         overlay.nameText:SetFont(FONT_PATH, nameSize, "OUTLINE")
         overlay.nameText:SetWidth(0)
-        overlay.nameText:SetText(displayName)
+        if ns:IsSecret(rawName) or rawName ~= nil then
+            overlay.nameText:SetText(rawName)
+        else
+            overlay.nameText:SetText("")
+        end
 
-        if isPlayer and db.classColorPlayers then
+        if isPlayerClean and db.classColorPlayers then
             local nr, ng, nb = GetUnitBarColor(unit, db)
             overlay.nameText:SetTextColor(nr, ng, nb, 1)
         else
-            overlay.nameText:SetTextColor(1.00, 1.00, 1.00, 1)
+            overlay.nameText:SetTextColor(0.98, 0.98, 0.98, 1)
         end
+
+        local hasLevel = UpdateLevelTag(overlay, unit, db, false)
+        local nameOffsetX = hasLevel and 6 or 0
 
         if hasSubtitle then
             overlay.subtitleText:SetFont(FONT_PATH, subSize, "OUTLINE")
             overlay.subtitleText:SetWidth(0)
             overlay.subtitleText:SetText(subtitleDisplay)
             overlay.subtitleText:SetTextColor(subColor.r, subColor.g, subColor.b, 1)
-            overlay.subtitleText:SetPoint("BOTTOM", overlay.healthBar, "TOP", 0, 2)
+            overlay.subtitleText:SetPoint("BOTTOM", overlay.healthBar, "TOP", 0, 3)
             overlay.subtitleText:Show()
-            overlay.nameText:SetPoint("BOTTOM", overlay.subtitleText, "TOP", 0, 1)
+            overlay.nameText:SetPoint("BOTTOM", overlay.subtitleText, "TOP", nameOffsetX, 1)
         else
             overlay.subtitleText:Hide()
-            overlay.nameText:SetPoint("BOTTOM", overlay.healthBar, "TOP", 0, 3)
+            overlay.nameText:SetPoint("BOTTOM", overlay.healthBar, "TOP", nameOffsetX, 4)
+        end
+
+        if hasLevel then
+            overlay.levelText:SetPoint("RIGHT", overlay.nameText, "LEFT", -4, 0)
         end
 
         overlay.targetArrowLeft:SetPoint("RIGHT", overlay.healthBar, "LEFT", -5, 0)
         overlay.targetArrowRight:SetPoint("LEFT", overlay.healthBar, "RIGHT", 5, 0)
-        overlay.raidIcon:SetPoint("BOTTOM", overlay.nameText, "TOP", 0, 2)
-        overlay.castBar:SetPoint("TOP", overlay.healthBar, "BOTTOM", 0, -3)
+        overlay.raidIcon:SetPoint("BOTTOM", overlay.nameText, "TOP", 0, 3)
+        overlay.castBar:SetPoint("TOP", overlay.healthBar, "BOTTOM", 0, -2)
     end
 end
 
@@ -716,6 +986,24 @@ local function UpdateOverlay(overlay, unit)
     UpdateTargetState(overlay, unit, db)
 end
 
+local function SafeUpdateOverlay(plate, overlay, unitToken)
+    local ok, err = pcall(UpdateOverlay, overlay, unitToken)
+    if ok then
+        if overlay.SetIgnoreParentAlpha then
+            overlay:SetIgnoreParentAlpha(false)
+        end
+        overlay:Show()
+        SuppressBlizzardUnitFrame(plate, true)
+        return true
+    else
+        ns.lastError = tostring(err)
+        overlay:Hide()
+        -- Safety net: never leave Blizzard's nameplate hidden if our overlay errored
+        SuppressBlizzardUnitFrame(plate, false)
+        return false
+    end
+end
+
 local function ScheduleSubtitleRetry(plate, unitToken)
     if not C_Timer or not C_Timer.After then
         return
@@ -728,10 +1016,14 @@ local function ScheduleSubtitleRetry(plate, unitToken)
         if not overlay or overlay.unit ~= unitToken then
             return
         end
-        if not UnitExists(unitToken) or UnitIsPlayer(unitToken) then
+        if not UnitExists(unitToken) then
             return
         end
-        UpdateOverlay(overlay, unitToken)
+        local isPlayer = UnitIsPlayer(unitToken)
+        if ns:CanAccess(isPlayer) and isPlayer then
+            return
+        end
+        SafeUpdateOverlay(plate, overlay, unitToken)
     end)
 end
 
@@ -757,16 +1049,18 @@ local function OnNamePlateUnitAdded(unitToken)
     end
 
     local overlay = plateOverlays[plate] or CreateOverlay(plate)
-    SuppressBlizzardUnitFrame(plate, true)
-
     unitToPlate[unitToken] = plate
     overlay.unit = unitToken
 
-    UpdateOverlay(overlay, unitToken)
-    overlay:Show()
+    -- Update & show our overlay BEFORE suppressing Blizzard's UnitFrame
+    local ok = SafeUpdateOverlay(plate, overlay, unitToken)
+    if not ok then
+        return
+    end
 
     -- If an NPC's tooltip wasn't ready on the first frame, retry once shortly after
-    if not UnitIsPlayer(unitToken) and ns.db and ns.db.showNPCSubtitles then
+    local isPlayer = UnitIsPlayer(unitToken)
+    if (not ns:CanAccess(isPlayer) or not isPlayer) and ns.db and ns.db.showNPCSubtitles then
         if not overlay.subtitleText:IsShown() then
             ScheduleSubtitleRetry(plate, unitToken)
         end
@@ -796,37 +1090,52 @@ local function OnNamePlateUnitRemoved(unitToken)
     end
 end
 
-local function GetOverlayForUnit(unitToken)
+local function GetPlateAndOverlayForUnit(unitToken)
     if not unitToken then
-        return nil
+        return nil, nil
     end
     local plate = unitToPlate[unitToken]
     if not plate or plate:IsForbidden() then
+        return nil, nil
+    end
+    return plate, plateOverlays[plate]
+end
+
+local function ResolvePlateUnitToken(plate)
+    if not plate or plate:IsForbidden() then
         return nil
     end
-    return plateOverlays[plate]
+    if plate.namePlateUnitToken and UnitExists(plate.namePlateUnitToken) then
+        return plate.namePlateUnitToken
+    end
+    local uf = plate.UnitFrame
+    if uf and not uf:IsForbidden() and uf.unit and UnitExists(uf.unit) then
+        return uf.unit
+    end
+    return nil
 end
 
 --------------------------------------------------------------------------------
--- Public Refresh & Status API
+-- Public Refresh, Status & Debug API
 --------------------------------------------------------------------------------
 function ns:RefreshAllNameplates()
     if not self.db then
         return
     end
 
-    -- Refresh any currently mounted plates from Blizzard's list as well (covers /reload)
+    -- Sweep Blizzard's live nameplate list (covers /reload, login, and toggling settings)
     if C_NamePlate and C_NamePlate.GetNamePlates then
         local ok, plates = pcall(C_NamePlate.GetNamePlates, false)
+        if not ok or type(plates) ~= "table" then
+            ok, plates = pcall(C_NamePlate.GetNamePlates)
+        end
         if ok and type(plates) == "table" then
             for i = 1, #plates do
                 local plate = plates[i]
                 if plate and not plate:IsForbidden() then
-                    local unitToken = plate.namePlateUnitToken
-                    if unitToken and UnitExists(unitToken) then
-                        if not unitToPlate[unitToken] then
-                            OnNamePlateUnitAdded(unitToken)
-                        end
+                    local unitToken = ResolvePlateUnitToken(plate)
+                    if unitToken and not unitToPlate[unitToken] then
+                        OnNamePlateUnitAdded(unitToken)
                     end
                 end
             end
@@ -835,12 +1144,9 @@ function ns:RefreshAllNameplates()
 
     for unitToken, plate in pairs(unitToPlate) do
         if plate and not plate:IsForbidden() and UnitExists(unitToken) then
-            local overlay = plateOverlays[plate]
-            if overlay then
-                SuppressBlizzardUnitFrame(plate, true)
-                UpdateOverlay(overlay, unitToken)
-                overlay:Show()
-            end
+            local overlay = plateOverlays[plate] or CreateOverlay(plate)
+            overlay.unit = unitToken
+            SafeUpdateOverlay(plate, overlay, unitToken)
         end
     end
 end
@@ -853,6 +1159,129 @@ function ns:GetActivePlateCount()
     return count
 end
 
+function ns:PrintDebugInfo()
+    local version, build, _, tocVer = "?", "?", "?", "?"
+    if GetBuildInfo then
+        version, build, _, tocVer = GetBuildInfo()
+    end
+    local hasSecrets = (issecretvalue ~= nil) and "YES" or "NO"
+
+    self:Print(string.format(
+        "DEBUG | v%s | Client %s (%s, toc=%s) | WOW_PROJECT_ID=%s | SecretAPI=%s",
+        tostring(self.VERSION),
+        tostring(version),
+        tostring(build),
+        tostring(tocVer),
+        tostring(WOW_PROJECT_ID),
+        hasSecrets
+    ))
+
+    local cvars = {
+        "nameplateShowEnemies",
+        "nameplateShowFriends",
+        "nameplateShowFriendlyNPCs",
+        "nameplateShowAll",
+        "nameplateMaxDistance",
+        "nameplateMinAlpha",
+        "nameplateMaxAlpha",
+        "WorldTextMinSize",
+        "UnitNameNPC",
+        "UnitNameHostleNPC",
+    }
+    local cvarParts = {}
+    for i = 1, #cvars do
+        local name = cvars[i]
+        cvarParts[i] = name .. "=" .. tostring(self:SafeGetCVar(name))
+    end
+    self:Print("CVars (1/2): " .. table.concat(cvarParts, ", ", 1, 5))
+    self:Print("CVars (2/2): " .. table.concat(cvarParts, ", ", 6, #cvarParts))
+
+    local blizzCount = 0
+    if C_NamePlate and C_NamePlate.GetNamePlates then
+        local ok, plates = pcall(C_NamePlate.GetNamePlates, false)
+        if not ok or type(plates) ~= "table" then
+            ok, plates = pcall(C_NamePlate.GetNamePlates)
+        end
+        if ok and type(plates) == "table" then
+            blizzCount = #plates
+        end
+    end
+    self:Print(string.format(
+        "Plates: C_NamePlate=%d | tracked=%d | cachedNPCs=%d | lastError=%s",
+        blizzCount,
+        self:GetActivePlateCount(),
+        self.GetSubtitleCacheCount and self:GetSubtitleCacheCount() or 0,
+        tostring(self.lastError or "none")
+    ))
+
+    if not UnitExists("target") then
+        self:Print("Target: none (target a mob within 20 yd and re-run /wnp debug to inspect its plate).")
+        return
+    end
+
+    local targetPlate = C_NamePlate and C_NamePlate.GetNamePlateForUnit and C_NamePlate.GetNamePlateForUnit("target")
+    local tName = UnitName("target")
+    local tHP = UnitHealth("target")
+    local tGUID = UnitGUID("target")
+    local tReact = UnitReaction("target", "player")
+    local nameLabel = self:IsSecret(tName) and "<SECRET>" or tostring(tName)
+    self:Print(string.format(
+        "Target Unit: name=%s | reaction=%s | secret(name=%s, hp=%s, guid=%s)",
+        nameLabel,
+        self:IsSecret(tReact) and "<SECRET>" or tostring(tReact),
+        tostring(self:IsSecret(tName)),
+        tostring(self:IsSecret(tHP)),
+        tostring(self:IsSecret(tGUID))
+    ))
+
+    if not targetPlate then
+        self:Print("Target Plate: nil (target may be >20 yd away, off-screen, or enemy/friendly plates disabled).")
+        return
+    end
+
+    if targetPlate:IsForbidden() then
+        self:Print("Target Plate: FORBIDDEN frame (instance friendly plate protection).")
+        return
+    end
+
+    local pw, ph = targetPlate:GetSize()
+    local uf = targetPlate.UnitFrame
+    local ufInfo = "nil"
+    if uf and not uf:IsForbidden() then
+        ufInfo = string.format("shown=%s alpha=%.2f", tostring(uf:IsShown()), uf:GetAlpha() or -1)
+    elseif uf then
+        ufInfo = "FORBIDDEN"
+    end
+
+    self:Print(string.format(
+        "Target Plate: shown=%s alpha=%.2f scale=%.2f size=%.0fx%.0f | BlizzUF(%s)",
+        tostring(targetPlate:IsShown()),
+        targetPlate:GetAlpha() or -1,
+        targetPlate:GetScale() or -1,
+        pw or 0,
+        ph or 0,
+        ufInfo
+    ))
+
+    local overlay = plateOverlays[targetPlate]
+    if not overlay then
+        self:Print("Target Overlay: nil (NOT ATTACHED!)")
+    else
+        local ow, oh = overlay:GetSize()
+        self:Print(string.format(
+            "Target Overlay: shown=%s alpha=%.2f scale=%.2f size=%.0fx%.0f | nameOnly=%s hbShown=%s unit=%s",
+            tostring(overlay:IsShown()),
+            overlay:GetAlpha() or -1,
+            overlay:GetScale() or -1,
+            ow or 0,
+            oh or 0,
+            tostring(overlay.isNameOnly),
+            tostring(overlay.healthBar and overlay.healthBar:IsShown()),
+            tostring(overlay.unit)
+        ))
+    end
+end
+
 --------------------------------------------------------------------------------
 -- Event Registration & Dispatcher
 --------------------------------------------------------------------------------
@@ -863,6 +1292,7 @@ function ns:InitNameplates()
         return
     end
 
+    EnsureCompactVisibleHook()
     plateFrame = CreateFrame("Frame")
 
     local coreEvents = {
@@ -905,15 +1335,18 @@ function ns:InitNameplates()
         elseif event == "NAME_PLATE_UNIT_REMOVED" then
             OnNamePlateUnitRemoved(arg1)
         elseif event == "UNIT_HEALTH" or event == "UNIT_HEALTH_FREQUENT" or event == "UNIT_MAXHEALTH" then
-            local overlay = GetOverlayForUnit(arg1)
-            if overlay and ns.db then
+            local plate, overlay = GetPlateAndOverlayForUnit(arg1)
+            if plate and overlay and ns.db then
                 -- Re-evaluate Name-Only mode in case a friendly NPC took damage or healed to full
                 local wasNameOnly = overlay.isNameOnly
                 local shouldBeNameOnly = ShouldUseNameOnlyMode(arg1, ns.db)
                 if wasNameOnly ~= shouldBeNameOnly then
-                    UpdateOverlay(overlay, arg1)
+                    SafeUpdateOverlay(plate, overlay, arg1)
                 elseif not overlay.isNameOnly then
-                    UpdateHealth(overlay, arg1, ns.db)
+                    local ok, err = pcall(UpdateHealth, overlay, arg1, ns.db)
+                    if not ok then
+                        ns.lastError = tostring(err)
+                    end
                 end
             end
         elseif event == "UNIT_NAME_UPDATE"
@@ -922,9 +1355,9 @@ function ns:InitNameplates()
             or event == "UNIT_LEVEL"
             or event == "UNIT_CLASSIFICATION_CHANGED"
         then
-            local overlay = GetOverlayForUnit(arg1)
-            if overlay then
-                UpdateOverlay(overlay, arg1)
+            local plate, overlay = GetPlateAndOverlayForUnit(arg1)
+            if plate and overlay then
+                SafeUpdateOverlay(plate, overlay, arg1)
             end
         elseif event == "PLAYER_TARGET_CHANGED" then
             if not ns.db then
@@ -935,9 +1368,13 @@ function ns:InitNameplates()
                     local overlay = plateOverlays[plate]
                     if overlay then
                         if overlay.isNameOnly then
-                            UpdateNameAndLayout(overlay, unitToken, ns.db)
+                            SafeUpdateOverlay(plate, overlay, unitToken)
+                        else
+                            local ok, err = pcall(UpdateTargetState, overlay, unitToken, ns.db)
+                            if not ok then
+                                ns.lastError = tostring(err)
+                            end
                         end
-                        UpdateTargetState(overlay, unitToken, ns.db)
                     end
                 end
             end
@@ -946,7 +1383,7 @@ function ns:InitNameplates()
                 if plate and not plate:IsForbidden() and UnitExists(unitToken) then
                     local overlay = plateOverlays[plate]
                     if overlay then
-                        UpdateRaidIcon(overlay, unitToken)
+                        pcall(UpdateRaidIcon, overlay, unitToken)
                     end
                 end
             end
@@ -956,20 +1393,17 @@ function ns:InitNameplates()
             or event == "UNIT_SPELLCAST_CHANNEL_UPDATE"
             or event == "UNIT_SPELLCAST_INTERRUPTIBLE"
             or event == "UNIT_SPELLCAST_NOT_INTERRUPTIBLE"
-        then
-            local overlay = GetOverlayForUnit(arg1)
-            if overlay and ns.db then
-                UpdateCastBar(overlay, arg1, ns.db)
-            end
-        elseif event == "UNIT_SPELLCAST_STOP"
+            or event == "UNIT_SPELLCAST_STOP"
             or event == "UNIT_SPELLCAST_FAILED"
             or event == "UNIT_SPELLCAST_INTERRUPTED"
             or event == "UNIT_SPELLCAST_CHANNEL_STOP"
         then
-            local overlay = GetOverlayForUnit(arg1)
+            local _, overlay = GetPlateAndOverlayForUnit(arg1)
             if overlay and ns.db then
-                -- Re-check active cast/channel in case a previous cast stop fired right after a new cast started
-                UpdateCastBar(overlay, arg1, ns.db)
+                local ok, err = pcall(UpdateCastBar, overlay, arg1, ns.db)
+                if not ok then
+                    ns.lastError = tostring(err)
+                end
             end
         end
     end)

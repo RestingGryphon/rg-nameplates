@@ -1,25 +1,28 @@
 local ADDON_NAME, ns = ...
 
 ns.ADDON_NAME = ADDON_NAME
-ns.VERSION = "0.1.0"
+ns.VERSION = "0.1.1"
+ns.DB_VERSION = 2
+ns.lastError = nil
 
 --------------------------------------------------------------------------------
 -- Default SavedVariables Configuration
 --------------------------------------------------------------------------------
 ns.DEFAULTS = {
-    barWidth = 128,
-    barHeight = 12,
+    dbVersion = 2,
+    barWidth = 132,
+    barHeight = 13,
     plateScale = 1.0,
-    nameFontSize = 12,
-    subtitleFontSize = 11,
-    healthFontSize = 10,
+    nameFontSize = 11,
+    subtitleFontSize = 10,
+    healthFontSize = 9,
     showHealthText = "PERCENT", -- "NONE" | "PERCENT" | "CURRENT" | "BOTH"
     showLevel = true,
     classColorPlayers = true,
     showCastBar = true,
     targetHighlight = true,
-    nonTargetAlpha = 0.65,
-    targetScaleBoost = 1.12,
+    nonTargetAlpha = 0.82,
+    targetScaleBoost = 1.06,
     friendlyNPCNameOnly = true,
     showNPCSubtitles = true,
     showPlayerGuilds = true,
@@ -27,7 +30,7 @@ ns.DEFAULTS = {
     maximizeDistance = true,
     disableDistanceFade = true,
     boostWorldNames = true,
-    worldTextMinSize = 12,
+    worldTextMinSize = 5,
     showSubtitlesOnlyForServices = false,
 }
 
@@ -76,6 +79,33 @@ ns.SUBTITLE_CATEGORIES = {
         isService = false,
     },
 }
+
+--------------------------------------------------------------------------------
+-- Secret-Value Compatibility Helpers (WoW 12.x Midnight / _forever_ & 1.15.x)
+--------------------------------------------------------------------------------
+function ns:IsSecret(val)
+    if issecretvalue then
+        return issecretvalue(val) and true or false
+    end
+    return false
+end
+
+function ns:IsSecretTable(tbl)
+    if issecrettable then
+        return issecrettable(tbl) and true or false
+    end
+    return false
+end
+
+function ns:CanAccess(val)
+    if issecretvalue and issecretvalue(val) then
+        return false
+    end
+    if canaccessvalue then
+        return canaccessvalue(val) and true or false
+    end
+    return true
+end
 
 --------------------------------------------------------------------------------
 -- Utilities & Deep Merge
@@ -130,11 +160,48 @@ function ns:SafeRegisterEvent(frame, event)
     return ok
 end
 
+local function MigrateDB(db)
+    local ver = tonumber(db.dbVersion) or 1
+    if ver < 2 then
+        -- Migrate aggressive v0.1.0 defaults to refined v0.1.1 defaults
+        if db.worldTextMinSize == 12 then
+            db.worldTextMinSize = ns.DEFAULTS.worldTextMinSize
+        end
+        if db.barWidth == 128 then
+            db.barWidth = ns.DEFAULTS.barWidth
+        end
+        if db.barHeight == 12 then
+            db.barHeight = ns.DEFAULTS.barHeight
+        end
+        if db.nameFontSize == 12 then
+            db.nameFontSize = ns.DEFAULTS.nameFontSize
+        end
+        if db.subtitleFontSize == 11 then
+            db.subtitleFontSize = ns.DEFAULTS.subtitleFontSize
+        end
+        if db.healthFontSize == 10 then
+            db.healthFontSize = ns.DEFAULTS.healthFontSize
+        end
+        if db.nonTargetAlpha == 0.65 then
+            db.nonTargetAlpha = ns.DEFAULTS.nonTargetAlpha
+        end
+        if db.targetScaleBoost == 1.12 then
+            db.targetScaleBoost = ns.DEFAULTS.targetScaleBoost
+        end
+        db.dbVersion = ns.DB_VERSION
+    end
+end
+
 function ns:InitDB()
+    local isExisting = (type(WoWNameplatesDB) == "table" and next(WoWNameplatesDB) ~= nil)
     if type(WoWNameplatesDB) ~= "table" then
         WoWNameplatesDB = {}
     end
+    if isExisting then
+        MigrateDB(WoWNameplatesDB)
+    end
     DeepMergeDefaults(WoWNameplatesDB, self.DEFAULTS)
+    WoWNameplatesDB.dbVersion = self.DB_VERSION
     self.db = WoWNameplatesDB
 end
 
@@ -146,6 +213,7 @@ function ns:ResetDB()
         WoWNameplatesDB[k] = nil
     end
     DeepMergeDefaults(WoWNameplatesDB, self.DEFAULTS)
+    WoWNameplatesDB.dbVersion = self.DB_VERSION
     self.db = WoWNameplatesDB
 end
 
@@ -155,6 +223,7 @@ end
 local pendingCVarAction = nil
 
 ns.MANAGED_CVARS = {
+    "nameplateShowEnemies",
     "nameplateMaxDistance",
     "nameplateTargetBehindMaxDistance",
     "clampTargetNameplateToScreen",
@@ -175,6 +244,7 @@ ns.MANAGED_CVARS = {
     "nameplateShowFriendlyNPCs",
     "nameplateShowFriends",
     "UnitNameNPC",
+    "UnitNameHostleNPC",
     "UnitNameFriendlySpecialNPCName",
     "UnitNameInteractiveNPC",
     "UnitNameEnemyPlayerName",
@@ -245,14 +315,33 @@ function ns:ApplyCVars(verbose)
     -- 1. Nameplate visibility & range ceiling (20 yd Classic Era, 41 yd TBC+/Retail)
     if db.maximizeDistance then
         local maxDist = self:GetMaxClientNameplateDistance()
+        self:SafeSetCVar("nameplateShowEnemies", 1)
         self:SafeSetCVar("nameplateMaxDistance", maxDist)
         self:SafeSetCVar("nameplateTargetBehindMaxDistance", 30)
         self:SafeSetCVar("clampTargetNameplateToScreen", 1)
         self:SafeSetCVar("nameplateShowAll", 1)
     end
 
-    -- 2. Eliminate distance shrink & distance fade so plates stay crisp to range edge
+    -- 2. Keep plate scale & alpha consistent to the edge of nameplate range
+    -- (Restore distance-ramp CVars to defaults if previously modified, then lock min/max to 1)
     if db.disableDistanceFade then
+        local defMinScaleDist = self:SafeGetCVarDefault("nameplateMinScaleDistance")
+        local defMaxScaleDist = self:SafeGetCVarDefault("nameplateMaxScaleDistance")
+        local defMinAlphaDist = self:SafeGetCVarDefault("nameplateMinAlphaDistance")
+        local defMaxAlphaDist = self:SafeGetCVarDefault("nameplateMaxAlphaDistance")
+        if defMinScaleDist ~= nil then
+            self:SafeSetCVar("nameplateMinScaleDistance", defMinScaleDist)
+        end
+        if defMaxScaleDist ~= nil then
+            self:SafeSetCVar("nameplateMaxScaleDistance", defMaxScaleDist)
+        end
+        if defMinAlphaDist ~= nil then
+            self:SafeSetCVar("nameplateMinAlphaDistance", defMinAlphaDist)
+        end
+        if defMaxAlphaDist ~= nil then
+            self:SafeSetCVar("nameplateMaxAlphaDistance", defMaxAlphaDist)
+        end
+
         self:SafeSetCVar("nameplateMinScale", 1)
         self:SafeSetCVar("nameplateMaxScale", 1)
         self:SafeSetCVar("nameplateGlobalScale", 1)
@@ -261,11 +350,7 @@ function ns:ApplyCVars(verbose)
         self:SafeSetCVar("nameplateMaxAlpha", 1)
         self:SafeSetCVar("nameplateSelectedAlpha", 1)
         self:SafeSetCVar("nameplateNotSelectedAlpha", 1)
-        self:SafeSetCVar("nameplateMinScaleDistance", 0)
-        self:SafeSetCVar("nameplateMaxScaleDistance", 40)
-        self:SafeSetCVar("nameplateMinAlphaDistance", 0)
-        self:SafeSetCVar("nameplateMaxAlphaDistance", 40)
-        self:SafeSetCVar("nameplateOccludedAlphaMult", 0.55)
+        self:SafeSetCVar("nameplateOccludedAlphaMult", 0.60)
     end
 
     -- 3. Friendly NPC nameplates (open world / towns; instances remain Blizzard-controlled)
@@ -277,30 +362,41 @@ function ns:ApplyCVars(verbose)
         self:SafeSetCVar("nameplateShowFriendlyNPCs", 0)
     end
 
-    -- 4. Long-range (>20 yd) floating 3D world-name legibility
+    -- 4. Long-range (>20 yd) floating 3D world names (crisp, non-blurry default)
     if db.boostWorldNames then
         self:SafeSetCVar("UnitNameNPC", 1)
+        self:SafeSetCVar("UnitNameHostleNPC", 1)
         self:SafeSetCVar("UnitNameFriendlySpecialNPCName", 1)
         self:SafeSetCVar("UnitNameInteractiveNPC", 1)
         self:SafeSetCVar("UnitNameEnemyPlayerName", 1)
         self:SafeSetCVar("UnitNameFriendlyPlayerName", 1)
-        self:SafeSetCVar("WorldTextMinSize", db.worldTextMinSize or 12)
+        local minSize = db.worldTextMinSize
+        if minSize == nil then
+            minSize = self.DEFAULTS.worldTextMinSize
+        end
+        self:SafeSetCVar("WorldTextMinSize", minSize)
     else
         local defaultMinSize = self:SafeGetCVarDefault("WorldTextMinSize")
-        if defaultMinSize then
+        if defaultMinSize ~= nil then
             self:SafeSetCVar("WorldTextMinSize", defaultMinSize)
         end
         local defaultUnitNameNPC = self:SafeGetCVarDefault("UnitNameNPC")
-        if defaultUnitNameNPC then
+        if defaultUnitNameNPC ~= nil then
             self:SafeSetCVar("UnitNameNPC", defaultUnitNameNPC)
+        end
+        local defaultHostileNPC = self:SafeGetCVarDefault("UnitNameHostleNPC")
+        if defaultHostileNPC ~= nil then
+            self:SafeSetCVar("UnitNameHostleNPC", defaultHostileNPC)
         end
     end
 
     if verbose then
         local activeDist = self:SafeGetCVar("nameplateMaxDistance") or "?"
+        local activeEnemies = self:SafeGetCVar("nameplateShowEnemies") or "?"
         local activeMinText = self:SafeGetCVar("WorldTextMinSize") or "?"
         self:Print(string.format(
-            "CVars applied (range=%s yd, friendlyNPC=%s, worldTextMin=%s).",
+            "CVars applied (enemies=%s, range=%s yd, friendlyNPC=%s, worldTextMin=%s).",
+            tostring(activeEnemies),
             tostring(activeDist),
             db.enableFriendlyNPCPlates and "ON" or "OFF",
             tostring(activeMinText)
@@ -334,7 +430,7 @@ function ns:RestoreDefaultCVars(verbose)
 end
 
 --------------------------------------------------------------------------------
--- NPC Subtitle Tooltip Scanner & Session Cache
+-- NPC Subtitle Tooltip Scanner & Session Cache (1.15.x + 12.x Secret-Safe)
 --------------------------------------------------------------------------------
 local scanTooltip = nil
 local npcSubtitleCache = {}
@@ -344,13 +440,16 @@ local function EnsureScanTooltip()
     if scanTooltip then
         return scanTooltip
     end
-    scanTooltip = CreateFrame("GameTooltip", "WoWNameplatesScanTooltip", UIParent, "GameTooltipTemplate")
-    scanTooltip:SetOwner(WorldFrame, "ANCHOR_NONE")
+    local ok, tip = pcall(CreateFrame, "GameTooltip", "WoWNameplatesScanTooltip", UIParent, "GameTooltipTemplate")
+    if ok and tip then
+        scanTooltip = tip
+        pcall(scanTooltip.SetOwner, scanTooltip, WorldFrame, "ANCHOR_NONE")
+    end
     return scanTooltip
 end
 
 local function StripColorCodes(text)
-    if type(text) ~= "string" then
+    if not ns:CanAccess(text) or type(text) ~= "string" then
         return ""
     end
     local cleaned = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -364,7 +463,7 @@ local function StripColorCodes(text)
 end
 
 local function IsNonSubtitleLine(line)
-    if not line or line == "" then
+    if not ns:CanAccess(line) or type(line) ~= "string" or line == "" then
         return true
     end
     local lower = string.lower(line)
@@ -405,11 +504,59 @@ local function IsNonSubtitleLine(line)
 end
 
 function ns:GetNPCIDFromGUID(guid)
-    if type(guid) ~= "string" then
+    if not self:CanAccess(guid) or type(guid) ~= "string" then
         return nil, nil
     end
     local unitType, npcID = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)")
     return npcID, unitType
+end
+
+local function ReadUnitTooltipLines(unitToken)
+    -- 1. Prefer modern C_TooltipInfo (10.x-12.x / _forever_) when available
+    if C_TooltipInfo and C_TooltipInfo.GetUnit then
+        local ok, data = pcall(C_TooltipInfo.GetUnit, unitToken)
+        if ok and data and not ns:IsSecretTable(data) then
+            local lines = data.lines
+            if type(lines) == "table" and not ns:IsSecretTable(lines) then
+                local l1 = lines[1]
+                local l2 = lines[2]
+                local text1 = (type(l1) == "table" and not ns:IsSecretTable(l1)) and l1.leftText or nil
+                local text2 = (type(l2) == "table" and not ns:IsSecretTable(l2)) and l2.leftText or nil
+                if ns:CanAccess(text1) then
+                    if not ns:CanAccess(text2) then
+                        text2 = nil
+                    end
+                    return text1, text2
+                end
+            end
+        end
+    end
+
+    -- 2. Fallback to hidden GameTooltip scanner (Classic Era 1.15.x)
+    local tip = EnsureScanTooltip()
+    if not tip then
+        return nil, nil
+    end
+    local ok = pcall(function()
+        tip:SetOwner(WorldFrame, "ANCHOR_NONE")
+        tip:SetUnit(unitToken)
+    end)
+    if not ok then
+        return nil, nil
+    end
+
+    local line1FS = _G["WoWNameplatesScanTooltipTextLeft1"]
+    local line2FS = _G["WoWNameplatesScanTooltipTextLeft2"]
+    local text1 = line1FS and line1FS:GetText() or nil
+    local text2 = line2FS and line2FS:GetText() or nil
+
+    if not ns:CanAccess(text1) then
+        return nil, nil
+    end
+    if not ns:CanAccess(text2) then
+        text2 = nil
+    end
+    return text1, text2
 end
 
 function ns:GetNPCSubtitle(unitToken)
@@ -431,20 +578,17 @@ function ns:GetNPCSubtitle(unitToken)
         end
     end
 
-    local tip = EnsureScanTooltip()
-    tip:ClearLines()
-    tip:SetOwner(WorldFrame, "ANCHOR_NONE")
-    tip:SetUnit(unitToken)
-
-    local line1FS = _G["WoWNameplatesScanTooltipTextLeft1"]
-    local line1 = line1FS and line1FS:GetText()
-    if not line1 or line1 == "" or line1 == UNKNOWN or line1 == UNKNOWNOBJECT then
-        -- Tooltip data not loaded yet; do not cache negative result
+    -- Avoid tooltip scraping during combat lockdown (cached results above still return)
+    if InCombatLockdown and InCombatLockdown() then
         return nil
     end
 
-    local line2FS = _G["WoWNameplatesScanTooltipTextLeft2"]
-    local rawLine2 = line2FS and line2FS:GetText()
+    local line1, rawLine2 = ReadUnitTooltipLines(unitToken)
+    if not self:CanAccess(line1) or type(line1) ~= "string" or line1 == "" or line1 == UNKNOWN or line1 == UNKNOWNOBJECT then
+        -- Tooltip data not loaded or restricted; do not cache negative result
+        return nil
+    end
+
     local cleaned = StripColorCodes(rawLine2)
 
     if IsNonSubtitleLine(cleaned) then
@@ -536,7 +680,7 @@ local function MatchesAny(lowerText, patterns)
 end
 
 function ns:ClassifySubtitle(text)
-    if type(text) ~= "string" or text == "" then
+    if not self:CanAccess(text) or type(text) ~= "string" or text == "" then
         return "OTHER", self.SUBTITLE_CATEGORIES.OTHER
     end
 
@@ -598,6 +742,13 @@ coreFrame:SetScript("OnEvent", function(_, event, arg1)
         ns:ApplyCVars(false)
         if ns.RefreshAllNameplates then
             ns:RefreshAllNameplates()
+            if C_Timer and C_Timer.After then
+                C_Timer.After(0.5, function()
+                    if ns.RefreshAllNameplates then
+                        ns:RefreshAllNameplates()
+                    end
+                end)
+            end
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         if pendingCVarAction == "apply" then

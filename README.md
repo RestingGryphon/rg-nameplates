@@ -28,7 +28,7 @@ A lightweight, zero-dependency nameplate and NPC-readability addon tailored for 
 Blizzard hard-caps `nameplateMaxDistance` at **20 yards** on **WoW Classic Era (`_forever_`)** (versus 41 yards on TBC+/Retail). `wow-nameplates` addresses this in two ways:
 
 1. **Inside 20 Yards (Nameplates):** Sets `nameplateMaxDistance` to the client ceiling (`20` on Classic Era, `41` on TBC+/Retail), enables `nameplateShowAll` and `nameplateShowFriendlyNPCs`, and eliminates distance shrink/fade (`nameplateMinScale = 1`, `nameplateMinAlpha = 1`, `nameplateNotSelectedAlpha = 1`) so plates stay crisp and full-size right to the edge of range.
-2. **Beyond 20 Yards (Floating 3D World Names):** Enables Classic floating world-name CVars (`UnitNameNPC`, `UnitNameFriendlySpecialNPCName`, `UnitNameInteractiveNPC`, `UnitNameEnemyPlayerName`, `UnitNameFriendlyPlayerName`) and raises `WorldTextMinSize` (default `12`) so distant town NPCs and their `<Subtitles>` stay readable across towns and quest hubs even outside nameplate range.
+2. **Beyond 20 Yards (Floating 3D World Names):** Enables floating world-name CVars (`UnitNameNPC`, `UnitNameHostleNPC`, `UnitNameFriendlySpecialNPCName`, `UnitNameInteractiveNPC`, `UnitNameEnemyPlayerName`, `UnitNameFriendlyPlayerName`) with a crisp, subtle `WorldTextMinSize` (default `5`, configurable `0`–`14`) so distant mobs and town NPCs stay readable without turning chunky or blurry.
 
 ## Installation
 
@@ -52,6 +52,7 @@ Both `/wnp` and `/wownameplates` are supported:
 | `/wnp services` | Toggle service-only subtitle filter (hides non-service titles like guards) |
 | `/wnp worldnames` | Toggle long-range (`>20 yd`) floating world-name boost |
 | `/wnp status` | Print version, client range cap, active CVars, plate count, and cache stats |
+| `/wnp debug` | Print detailed CVar values, `C_NamePlate` count, and target plate/overlay diagnostics |
 | `/wnp reset` | Reset all addon settings to defaults |
 | `/wnp reset-cvars` | Restore Blizzard default values for all managed nameplate & world-name CVars |
 | `/wnp help` | Show slash command list |

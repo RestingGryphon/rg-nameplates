@@ -313,8 +313,8 @@ local function BuildOptionsPanel()
 
     CreateCheckbox(
         content,
-        "Boost Long-Range World Names (>20 yd)",
-        "Enables Classic world-name CVars and enforces WorldTextMinSize so distant NPC names remain legible past 20 yd.",
+        "Crisp Long-Range World Names (>20 yd)",
+        "Enables floating 3D world-name CVars for NPCs and players beyond nameplate range with a crisp WorldTextMinSize (4-6 avoids blurry scaling).",
         "boostWorldNames",
         leftX,
         y,
@@ -430,7 +430,7 @@ local function BuildOptionsPanel()
     CreateSlider(content, "Target Scale Boost", "targetScaleBoost", 1.00, 1.35, 0.02, rightX, ry, 250, ApplyAndRefreshPlates)
     ry = ry - 42
 
-    CreateSlider(content, "World Name Min Size", "worldTextMinSize", 6, 20, 1, rightX, ry, 250, ApplyCVarsAndRefreshPlates)
+    CreateSlider(content, "World Name Min Size", "worldTextMinSize", 0, 14, 1, rightX, ry, 250, ApplyCVarsAndRefreshPlates)
     ry = ry - 48
 
     ----------------------------------------------------------------------------
@@ -565,6 +565,7 @@ local function PrintHelp()
     ns:Print("  /wnp services           -- Toggle service-only subtitle filter")
     ns:Print("  /wnp worldnames         -- Toggle long-range floating world-name boost")
     ns:Print("  /wnp status             -- Show active CVars and addon state")
+    ns:Print("  /wnp debug              -- Inspect CVars, plate count, and target plate state")
     ns:Print("  /wnp reset              -- Reset addon settings to defaults")
     ns:Print("  /wnp reset-cvars        -- Restore Blizzard default CVars")
 end
@@ -606,6 +607,10 @@ local function HandleSlashCommand(msg)
         ns:RestoreDefaultCVars(true)
     elseif cmd == "status" then
         PrintStatus()
+    elseif cmd == "debug" then
+        if ns.PrintDebugInfo then
+            ns:PrintDebugInfo()
+        end
     elseif cmd == "help" then
         PrintHelp()
     else
