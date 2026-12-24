@@ -1,7 +1,7 @@
 local ADDON_NAME, ns = ...
 
 ns.ADDON_NAME = ADDON_NAME
-ns.VERSION = "0.1.1"
+ns.VERSION = "0.1.2"
 ns.DB_VERSION = 2
 ns.lastError = nil
 
@@ -560,7 +560,11 @@ local function ReadUnitTooltipLines(unitToken)
 end
 
 function ns:GetNPCSubtitle(unitToken)
-    if not unitToken or not UnitExists(unitToken) or UnitIsPlayer(unitToken) then
+    if not self:CanAccess(unitToken) or type(unitToken) ~= "string" or not UnitExists(unitToken) then
+        return nil
+    end
+    local isPlayer = UnitIsPlayer(unitToken)
+    if self:CanAccess(isPlayer) and isPlayer then
         return nil
     end
 

@@ -13,6 +13,28 @@ local unitToPlate = {}
 local suppressingAlpha = false
 local compactVisibleHooked = false
 
+local VALID_GUID_TYPES = {
+    Creature = true,
+    Player = true,
+    Pet = true,
+    Vehicle = true,
+}
+
+-- Forward declarations for lifecycle helpers shared across hooks & frame scripts
+local IsValidNameplateUnit
+local ReleasePlateOverlay
+
+local function GetSoftInteractPlate()
+    if not C_NamePlate or not C_NamePlate.GetNamePlateForUnit then
+        return nil
+    end
+    local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, "softinteract")
+    if ok then
+        return plate
+    end
+    return nil
+end
+
 --------------------------------------------------------------------------------
 -- Formatting & Color Helpers (1.15.x + 12.x Secret-Value Safe)
 --------------------------------------------------------------------------------
@@ -223,8 +245,120 @@ local function CreateBorder(parent, thickness, offset, r, g, b, a, layer, subLev
 end
 
 --------------------------------------------------------------------------------
+-- Unit & Plate Validation (Reject GameObjects, Soft-Interact Crates, Corpses, PRD)
+--------------------------------------------------------------------------------
+IsValidNameplateUnit = function(unitToken, plate)
+    if not ns:CanAccess(unitToken) or type(unitToken) ~= "string" then
+        return false
+    end
+    -- Only accept real nameplate unit tokens (never "softinteract", "player", "target", etc.)
+    if not unitToken:match("^nameplate%d+$") then
+        return false
+    end
+    -- GameObjects (quest crates, herbs, chests, mailboxes) fail UnitExists
+    if not UnitExists(unitToken) then
+        return false
+    end
+    -- Verify the plate still belongs to this unitToken
+    if plate and C_NamePlate and C_NamePlate.GetNamePlateForUnit then
+        local currentPlate = C_NamePlate.GetNamePlateForUnit(unitToken)
+        if currentPlate ~= plate then
+            return false
+        end
+    end
+    -- Never replace Blizzard's Personal Resource Display
+    local isSelf = UnitIsUnit(unitToken, "player")
+    if ns:CanAccess(isSelf) and isSelf then
+        return false
+    end
+    -- Reject GameObjects on client builds where UnitIsGameObject exists
+    if UnitIsGameObject then
+        local isGO = UnitIsGameObject(unitToken)
+        if ns:CanAccess(isGO) and isGO then
+            return false
+        end
+    end
+    -- Reject non-unit GUID types (GameObject, Item, Corpse, Vignette, Widget, etc.)
+    -- Note: if GUID is a 12.x Secret Value, allow it so live combat units are never hidden.
+    local guid = UnitGUID(unitToken)
+    if ns:CanAccess(guid) and type(guid) == "string" then
+        local guidType = guid:match("^(%a+)%-")
+        if guidType and not VALID_GUID_TYPES[guidType] then
+            return false
+        end
+    end
+    -- Reject dead/lootable corpses (e.g., soft-interact lootable mob corpses)
+    if UnitIsDead then
+        local isDead = UnitIsDead(unitToken)
+        if ns:CanAccess(isDead) and isDead then
+            local isFeign = UnitIsFeignDeath and UnitIsFeignDeath(unitToken)
+            if not (ns:CanAccess(isFeign) and isFeign) then
+                return false
+            end
+        end
+    end
+    -- Reject 0-maxHP non-unit/object/widget frames when maxHP is accessible (non-secret)
+    local maxHP = UnitHealthMax(unitToken)
+    if ns:CanAccess(maxHP) and (type(maxHP) ~= "number" or maxHP <= 0) then
+        return false
+    end
+    -- Reject non-unit objects that have no reaction, cannot be attacked, and are not friendly
+    local reaction = UnitReaction(unitToken, "player")
+    local canAttack = UnitCanAttack("player", unitToken)
+    local isFriend = UnitIsFriend("player", unitToken)
+    if ns:CanAccess(reaction) and ns:CanAccess(canAttack) and ns:CanAccess(isFriend) then
+        if reaction == nil and not canAttack and not isFriend then
+            return false
+        end
+    end
+    -- If this plate is the soft-interact target and it's a friendly NPC while friendly NPC
+    -- nameplates are disabled, let Blizzard's SoftTargetFrame render cleanly without a bar.
+    local isSoftInteract = false
+    if UnitIsUnit then
+        local okEq, softEq = pcall(UnitIsUnit, unitToken, "softinteract")
+        if okEq and ns:CanAccess(softEq) and softEq then
+            isSoftInteract = true
+        end
+    end
+    if not isSoftInteract and plate then
+        local softPlate = GetSoftInteractPlate()
+        if softPlate and softPlate == plate then
+            isSoftInteract = true
+        end
+    end
+    if isSoftInteract then
+        local isPlayer = UnitIsPlayer(unitToken)
+        local isPlayerClean = (ns:CanAccess(isPlayer) and isPlayer) and true or false
+        if not isPlayerClean and IsFriendlyTownNPC(unitToken) then
+            local showFriendlyNPCs = ns:SafeGetCVar("nameplateShowFriendlyNPCs")
+            local showFriends = ns:SafeGetCVar("nameplateShowFriends")
+            if showFriendlyNPCs == "0" or showFriends == "0" then
+                return false
+            end
+        end
+    end
+
+    return true
+end
+
+--------------------------------------------------------------------------------
 -- Combat-Safe Blizzard UnitFrame Suppression
 --------------------------------------------------------------------------------
+local function ShouldKeepUnitFrameSuppressed(uf)
+    if not uf or not suppressedUnitFrames[uf] or uf:IsForbidden() then
+        return false
+    end
+    local parentPlate = uf.GetParent and uf:GetParent() or nil
+    if parentPlate and not parentPlate:IsForbidden() then
+        local overlay = plateOverlays[parentPlate]
+        if not overlay or not overlay:IsShown() or not overlay.unit or not IsValidNameplateUnit(overlay.unit, parentPlate) then
+            ReleasePlateOverlay(parentPlate, overlay and overlay.unit)
+            return false
+        end
+    end
+    return true
+end
+
 local function EnsureCompactVisibleHook()
     if compactVisibleHooked then
         return
@@ -232,7 +366,7 @@ local function EnsureCompactVisibleHook()
     if type(CompactUnitFrame_UpdateVisible) == "function" then
         compactVisibleHooked = true
         hooksecurefunc("CompactUnitFrame_UpdateVisible", function(frame)
-            if frame and suppressedUnitFrames[frame] and not frame:IsForbidden() then
+            if ShouldKeepUnitFrameSuppressed(frame) then
                 suppressingAlpha = true
                 frame:SetAlpha(0)
                 suppressingAlpha = false
@@ -258,8 +392,11 @@ local function SuppressBlizzardUnitFrame(plate, suppress)
             if suppressingAlpha then
                 return
             end
-            if suppressedUnitFrames[self] and not self:IsForbidden() then
-                if not ns:CanAccess(alpha) or alpha ~= 0 then
+            if not suppressedUnitFrames[self] or self:IsForbidden() then
+                return
+            end
+            if not ns:CanAccess(alpha) or alpha ~= 0 then
+                if ShouldKeepUnitFrameSuppressed(self) then
                     suppressingAlpha = true
                     self:SetAlpha(0)
                     suppressingAlpha = false
@@ -267,7 +404,7 @@ local function SuppressBlizzardUnitFrame(plate, suppress)
             end
         end)
         hooksecurefunc(uf, "Show", function(self)
-            if suppressedUnitFrames[self] and not self:IsForbidden() then
+            if ShouldKeepUnitFrameSuppressed(self) then
                 suppressingAlpha = true
                 self:SetAlpha(0)
                 suppressingAlpha = false
@@ -329,7 +466,95 @@ local function StopCastBar(overlay)
     cb.startTimeMS = nil
     cb.endTimeMS = nil
     cb:SetScript("OnUpdate", nil)
+    if cb.spellText then
+        cb.spellText:SetText("")
+    end
+    if cb.timeText then
+        cb.timeText:SetText("")
+    end
     cb:Hide()
+end
+
+local function ResetOverlayVisuals(overlay)
+    if not overlay then
+        return
+    end
+    overlay.isNameOnly = false
+    StopCastBar(overlay)
+
+    if overlay.nameText then
+        overlay.nameText:SetText("")
+    end
+    if overlay.levelText then
+        overlay.levelText:SetText("")
+        overlay.levelText:Hide()
+    end
+    if overlay.subtitleText then
+        overlay.subtitleText:SetText("")
+        overlay.subtitleText:Hide()
+    end
+    if overlay.healthText then
+        overlay.healthText:SetText("")
+        overlay.healthText:Hide()
+    end
+    if overlay.healthBar then
+        overlay.healthBar:SetMinMaxValues(0, 1)
+        overlay.healthBar:SetValue(0)
+        overlay.healthBar:Hide()
+    end
+    if overlay.targetBorder then
+        overlay.targetBorder:SetShown(false)
+    end
+    if overlay.targetArrowLeft then
+        overlay.targetArrowLeft:Hide()
+    end
+    if overlay.targetArrowRight then
+        overlay.targetArrowRight:Hide()
+    end
+    if overlay.raidIcon then
+        overlay.raidIcon:Hide()
+    end
+    overlay:SetAlpha(1)
+    overlay:SetScale(1)
+    if overlay.baseFrameLevel then
+        overlay:SetFrameLevel(overlay.baseFrameLevel)
+    end
+end
+
+ReleasePlateOverlay = function(plate, expectedUnit)
+    if expectedUnit and (not plate or unitToPlate[expectedUnit] == plate) then
+        unitToPlate[expectedUnit] = nil
+    end
+
+    if not plate or plate:IsForbidden() then
+        return
+    end
+
+    -- Always restore Blizzard's UnitFrame (and SoftTargetFrame) before hiding overlay
+    SuppressBlizzardUnitFrame(plate, false)
+
+    local overlay = plateOverlays[plate]
+    if overlay and overlay.unit and unitToPlate[overlay.unit] == plate then
+        unitToPlate[overlay.unit] = nil
+    end
+    for u, p in pairs(unitToPlate) do
+        if p == plate then
+            unitToPlate[u] = nil
+        end
+    end
+
+    if not overlay then
+        return
+    end
+
+    overlay.unit = nil
+    if overlay.releasing then
+        return
+    end
+    overlay.releasing = true
+    ResetOverlayVisuals(overlay)
+    overlay:Hide()
+    overlay.releasing = false
 end
 
 local function CreateOverlay(plate)
@@ -501,6 +726,28 @@ local function CreateOverlay(plate)
     overlay.castBar = cb
     overlay.baseFrameLevel = (plate:GetFrameLevel() or 1) + 8
     overlay:SetFrameLevel(overlay.baseFrameLevel)
+
+    -- Lifecycle guards: if Blizzard hides or re-shows a pooled NamePlate without a valid unit
+    -- (e.g., recycling a mob plate for a soft-interact GameObject crate), immediately wipe & hide.
+    overlay:SetScript("OnHide", function(self)
+        if self.releasing or plate:IsForbidden() then
+            return
+        end
+        if not plate:IsShown() then
+            if not self.unit or not IsValidNameplateUnit(self.unit, plate) then
+                ReleasePlateOverlay(plate, self.unit)
+            end
+        end
+    end)
+
+    overlay:SetScript("OnShow", function(self)
+        if self.releasing or self.updating or plate:IsForbidden() then
+            return
+        end
+        if not self.unit or not IsValidNameplateUnit(self.unit, plate) then
+            ReleasePlateOverlay(plate, self.unit)
+        end
+    end)
 
     -- Store exclusively in our weak table; never write custom keys onto Blizzard's plate frame
     plateOverlays[plate] = overlay
@@ -972,10 +1219,10 @@ local function UpdateNameAndLayout(overlay, unit, db)
     end
 end
 
-local function UpdateOverlay(overlay, unit)
+local function UpdateOverlay(overlay, unit, plate)
     local db = ns.db
-    if not db or not overlay or not unit or not UnitExists(unit) then
-        return
+    if not db or not overlay or not IsValidNameplateUnit(unit, plate) then
+        return false
     end
     UpdateNameAndLayout(overlay, unit, db)
     if not overlay.isNameOnly then
@@ -984,22 +1231,34 @@ local function UpdateOverlay(overlay, unit)
     UpdateRaidIcon(overlay, unit)
     UpdateCastBar(overlay, unit, db)
     UpdateTargetState(overlay, unit, db)
+    return true
 end
 
 local function SafeUpdateOverlay(plate, overlay, unitToken)
-    local ok, err = pcall(UpdateOverlay, overlay, unitToken)
-    if ok then
+    if not plate or plate:IsForbidden() or not overlay then
+        return false
+    end
+    if not IsValidNameplateUnit(unitToken, plate) then
+        ReleasePlateOverlay(plate, unitToken)
+        return false
+    end
+
+    local ok, updated = pcall(UpdateOverlay, overlay, unitToken, plate)
+    if ok and updated == true then
         if overlay.SetIgnoreParentAlpha then
             overlay:SetIgnoreParentAlpha(false)
         end
+        overlay.updating = true
         overlay:Show()
+        overlay.updating = false
         SuppressBlizzardUnitFrame(plate, true)
         return true
     else
-        ns.lastError = tostring(err)
-        overlay:Hide()
-        -- Safety net: never leave Blizzard's nameplate hidden if our overlay errored
-        SuppressBlizzardUnitFrame(plate, false)
+        if not ok then
+            ns.lastError = tostring(updated)
+        end
+        -- Safety net: never leave stale mob visuals shown or Blizzard's UnitFrame hidden
+        ReleasePlateOverlay(plate, unitToken)
         return false
     end
 end
@@ -1016,7 +1275,8 @@ local function ScheduleSubtitleRetry(plate, unitToken)
         if not overlay or overlay.unit ~= unitToken then
             return
         end
-        if not UnitExists(unitToken) then
+        if not IsValidNameplateUnit(unitToken, plate) then
+            ReleasePlateOverlay(plate, unitToken)
             return
         end
         local isPlayer = UnitIsPlayer(unitToken)
@@ -1040,15 +1300,43 @@ local function OnNamePlateCreated(plate)
 end
 
 local function OnNamePlateUnitAdded(unitToken)
-    if not unitToken or not C_NamePlate or not C_NamePlate.GetNamePlateForUnit then
+    if not ns:CanAccess(unitToken) or type(unitToken) ~= "string" then
         return
     end
+    if not C_NamePlate or not C_NamePlate.GetNamePlateForUnit then
+        return
+    end
+
     local plate = C_NamePlate.GetNamePlateForUnit(unitToken)
+    local prevPlate = unitToPlate[unitToken]
+    if prevPlate and prevPlate ~= plate then
+        unitToPlate[unitToken] = nil
+        if not prevPlate:IsForbidden() then
+            ReleasePlateOverlay(prevPlate, unitToken)
+        end
+    end
+
     if not plate or plate:IsForbidden() then
+        unitToPlate[unitToken] = nil
+        return
+    end
+
+    -- Reject GameObjects (quest crates/pickups), dead corpses, soft-interact-only plates, PRD
+    if not IsValidNameplateUnit(unitToken, plate) then
+        ReleasePlateOverlay(plate, unitToken)
         return
     end
 
     local overlay = plateOverlays[plate] or CreateOverlay(plate)
+
+    -- If this pooled plate previously belonged to another unit, detach and wipe stale visuals first
+    if overlay.unit and overlay.unit ~= unitToken then
+        if unitToPlate[overlay.unit] == plate then
+            unitToPlate[overlay.unit] = nil
+        end
+        ResetOverlayVisuals(overlay)
+    end
+
     unitToPlate[unitToken] = plate
     overlay.unit = unitToken
 
@@ -1068,7 +1356,7 @@ local function OnNamePlateUnitAdded(unitToken)
 end
 
 local function OnNamePlateUnitRemoved(unitToken)
-    if not unitToken then
+    if not ns:CanAccess(unitToken) or type(unitToken) ~= "string" then
         return
     end
     local plate = unitToPlate[unitToken]
@@ -1081,38 +1369,83 @@ local function OnNamePlateUnitRemoved(unitToken)
         return
     end
 
-    SuppressBlizzardUnitFrame(plate, false)
+    -- Guard against a late REMOVED event if Blizzard already reassigned this plate to a new valid unit
     local overlay = plateOverlays[plate]
-    if overlay then
-        overlay.unit = nil
-        StopCastBar(overlay)
-        overlay:Hide()
+    if overlay and overlay.unit and overlay.unit ~= unitToken and IsValidNameplateUnit(overlay.unit, plate) then
+        return
     end
+
+    ReleasePlateOverlay(plate, unitToken)
 end
 
 local function GetPlateAndOverlayForUnit(unitToken)
-    if not unitToken then
+    if not ns:CanAccess(unitToken) or type(unitToken) ~= "string" then
         return nil, nil
     end
     local plate = unitToPlate[unitToken]
     if not plate or plate:IsForbidden() then
         return nil, nil
     end
-    return plate, plateOverlays[plate]
+    local overlay = plateOverlays[plate]
+    if not overlay or overlay.unit ~= unitToken then
+        return nil, nil
+    end
+    return plate, overlay
 end
 
 local function ResolvePlateUnitToken(plate)
     if not plate or plate:IsForbidden() then
         return nil
     end
-    if plate.namePlateUnitToken and UnitExists(plate.namePlateUnitToken) then
+    if IsValidNameplateUnit(plate.namePlateUnitToken, plate) then
         return plate.namePlateUnitToken
     end
     local uf = plate.UnitFrame
-    if uf and not uf:IsForbidden() and uf.unit and UnitExists(uf.unit) then
-        return uf.unit
+    if uf and not uf:IsForbidden() then
+        if IsValidNameplateUnit(uf.unit, plate) then
+            return uf.unit
+        end
+        if IsValidNameplateUnit(uf.displayedUnit, plate) then
+            return uf.displayedUnit
+        end
     end
     return nil
+end
+
+local function PruneStaleTrackedPlates(livePlates)
+    local stale = {}
+    for unitToken, plate in pairs(unitToPlate) do
+        if not plate or plate:IsForbidden()
+            or (livePlates and not livePlates[plate])
+            or not IsValidNameplateUnit(unitToken, plate)
+        then
+            stale[#stale + 1] = { unit = unitToken, plate = plate }
+        end
+    end
+    for i = 1, #stale do
+        local entry = stale[i]
+        unitToPlate[entry.unit] = nil
+        if entry.plate and not entry.plate:IsForbidden() then
+            ReleasePlateOverlay(entry.plate, entry.unit)
+        end
+    end
+end
+
+local function HandleSoftInteractChanged()
+    local softPlate = GetSoftInteractPlate()
+    if softPlate and not softPlate:IsForbidden() then
+        local unitToken = ResolvePlateUnitToken(softPlate)
+        if not unitToken then
+            ReleasePlateOverlay(softPlate)
+        else
+            local overlay = plateOverlays[softPlate]
+            if not overlay or overlay.unit ~= unitToken or not overlay:IsShown() then
+                OnNamePlateUnitAdded(unitToken)
+            end
+        end
+    end
+
+    PruneStaleTrackedPlates(nil)
 end
 
 --------------------------------------------------------------------------------
@@ -1123,30 +1456,48 @@ function ns:RefreshAllNameplates()
         return
     end
 
-    -- Sweep Blizzard's live nameplate list (covers /reload, login, and toggling settings)
+    local livePlates = nil
     if C_NamePlate and C_NamePlate.GetNamePlates then
         local ok, plates = pcall(C_NamePlate.GetNamePlates, false)
         if not ok or type(plates) ~= "table" then
             ok, plates = pcall(C_NamePlate.GetNamePlates)
         end
         if ok and type(plates) == "table" then
+            livePlates = {}
             for i = 1, #plates do
                 local plate = plates[i]
                 if plate and not plate:IsForbidden() then
-                    local unitToken = ResolvePlateUnitToken(plate)
-                    if unitToken and not unitToPlate[unitToken] then
-                        OnNamePlateUnitAdded(unitToken)
-                    end
+                    livePlates[plate] = true
                 end
             end
         end
     end
 
-    for unitToken, plate in pairs(unitToPlate) do
-        if plate and not plate:IsForbidden() and UnitExists(unitToken) then
-            local overlay = plateOverlays[plate] or CreateOverlay(plate)
-            overlay.unit = unitToken
-            SafeUpdateOverlay(plate, overlay, unitToken)
+    -- 1. Release any tracked plates that are no longer live or no longer valid units
+    PruneStaleTrackedPlates(livePlates)
+
+    -- 2. Reconcile every live Blizzard plate (attach valid units; release non-unit/soft-interact plates)
+    if livePlates then
+        for plate in pairs(livePlates) do
+            local unitToken = ResolvePlateUnitToken(plate)
+            if unitToken then
+                local existingOverlay = plateOverlays[plate]
+                if unitToPlate[unitToken] == plate and existingOverlay and existingOverlay.unit == unitToken then
+                    SafeUpdateOverlay(plate, existingOverlay, unitToken)
+                else
+                    OnNamePlateUnitAdded(unitToken)
+                end
+            else
+                ReleasePlateOverlay(plate)
+            end
+        end
+    else
+        for unitToken, plate in pairs(unitToPlate) do
+            if plate and not plate:IsForbidden() and IsValidNameplateUnit(unitToken, plate) then
+                local overlay = plateOverlays[plate] or CreateOverlay(plate)
+                overlay.unit = unitToken
+                SafeUpdateOverlay(plate, overlay, unitToken)
+            end
         end
     end
 end
@@ -1197,6 +1548,7 @@ function ns:PrintDebugInfo()
     self:Print("CVars (2/2): " .. table.concat(cvarParts, ", ", 6, #cvarParts))
 
     local blizzCount = 0
+    local shownOverlayCount = 0
     if C_NamePlate and C_NamePlate.GetNamePlates then
         local ok, plates = pcall(C_NamePlate.GetNamePlates, false)
         if not ok or type(plates) ~= "table" then
@@ -1204,15 +1556,59 @@ function ns:PrintDebugInfo()
         end
         if ok and type(plates) == "table" then
             blizzCount = #plates
+            for i = 1, #plates do
+                local p = plates[i]
+                if p and not p:IsForbidden() then
+                    local ov = plateOverlays[p]
+                    if ov and ov:IsShown() then
+                        shownOverlayCount = shownOverlayCount + 1
+                    end
+                end
+            end
         end
     end
     self:Print(string.format(
-        "Plates: C_NamePlate=%d | tracked=%d | cachedNPCs=%d | lastError=%s",
+        "Plates: C_NamePlate=%d | tracked=%d | shownOverlays=%d | cachedNPCs=%d | lastError=%s",
         blizzCount,
         self:GetActivePlateCount(),
+        shownOverlayCount,
         self.GetSubtitleCacheCount and self:GetSubtitleCacheCount() or 0,
         tostring(self.lastError or "none")
     ))
+
+    -- Soft-Target Interact plate diagnostics
+    local softPlate = GetSoftInteractPlate()
+    local softExists = UnitExists("softinteract") and true or false
+    if not softPlate then
+        self:Print(string.format("SoftInteract: plate=none | UnitExists=%s", tostring(softExists)))
+    elseif softPlate:IsForbidden() then
+        self:Print(string.format("SoftInteract: plate=FORBIDDEN | UnitExists=%s", tostring(softExists)))
+    else
+        local sName = UnitName("softinteract")
+        local sGUID = UnitGUID("softinteract")
+        local sNameLabel = self:IsSecret(sName) and "<SECRET>" or tostring(sName)
+        local sGUIDType = "nil"
+        if self:IsSecret(sGUID) then
+            sGUIDType = "<SECRET>"
+        elseif type(sGUID) == "string" then
+            sGUIDType = sGUID:match("^(%a+)%-") or sGUID
+        end
+        local sResolved = ResolvePlateUnitToken(softPlate)
+        local sOverlay = plateOverlays[softPlate]
+        local sUF = softPlate.UnitFrame
+        local sSuppressed = (sUF and suppressedUnitFrames[sUF]) and true or false
+        local sUFAlpha = (sUF and not sUF:IsForbidden() and sUF.GetAlpha) and (sUF:GetAlpha() or -1) or -1
+        self:Print(string.format(
+            "SoftInteract: plate=YES | exists=%s | name=%s | guidType=%s | validUnit=%s | overlayShown=%s | ufSuppressed=%s | ufAlpha=%.2f",
+            tostring(softExists),
+            sNameLabel,
+            tostring(sGUIDType),
+            tostring(sResolved),
+            tostring(sOverlay and sOverlay:IsShown() or false),
+            tostring(sSuppressed),
+            sUFAlpha
+        ))
+    end
 
     if not UnitExists("target") then
         self:Print("Target: none (target a mob within 20 yd and re-run /wnp debug to inspect its plate).")
@@ -1326,6 +1722,7 @@ function ns:InitNameplates()
     self:SafeRegisterEvent(plateFrame, "UNIT_HEALTH_FREQUENT")
     self:SafeRegisterEvent(plateFrame, "UNIT_SPELLCAST_INTERRUPTIBLE")
     self:SafeRegisterEvent(plateFrame, "UNIT_SPELLCAST_NOT_INTERRUPTIBLE")
+    self:SafeRegisterEvent(plateFrame, "PLAYER_SOFT_INTERACT_CHANGED")
 
     plateFrame:SetScript("OnEvent", function(_, event, arg1)
         if event == "NAME_PLATE_CREATED" then
@@ -1334,18 +1731,24 @@ function ns:InitNameplates()
             OnNamePlateUnitAdded(arg1)
         elseif event == "NAME_PLATE_UNIT_REMOVED" then
             OnNamePlateUnitRemoved(arg1)
+        elseif event == "PLAYER_SOFT_INTERACT_CHANGED" then
+            HandleSoftInteractChanged()
         elseif event == "UNIT_HEALTH" or event == "UNIT_HEALTH_FREQUENT" or event == "UNIT_MAXHEALTH" then
             local plate, overlay = GetPlateAndOverlayForUnit(arg1)
             if plate and overlay and ns.db then
-                -- Re-evaluate Name-Only mode in case a friendly NPC took damage or healed to full
-                local wasNameOnly = overlay.isNameOnly
-                local shouldBeNameOnly = ShouldUseNameOnlyMode(arg1, ns.db)
-                if wasNameOnly ~= shouldBeNameOnly then
-                    SafeUpdateOverlay(plate, overlay, arg1)
-                elseif not overlay.isNameOnly then
-                    local ok, err = pcall(UpdateHealth, overlay, arg1, ns.db)
-                    if not ok then
-                        ns.lastError = tostring(err)
+                if not IsValidNameplateUnit(arg1, plate) then
+                    ReleasePlateOverlay(plate, arg1)
+                else
+                    -- Re-evaluate Name-Only mode in case a friendly NPC took damage or healed to full
+                    local wasNameOnly = overlay.isNameOnly
+                    local shouldBeNameOnly = ShouldUseNameOnlyMode(arg1, ns.db)
+                    if wasNameOnly ~= shouldBeNameOnly then
+                        SafeUpdateOverlay(plate, overlay, arg1)
+                    elseif not overlay.isNameOnly then
+                        local ok, err = pcall(UpdateHealth, overlay, arg1, ns.db)
+                        if not ok then
+                            ns.lastError = tostring(err)
+                        end
                     end
                 end
             end
@@ -1363,8 +1766,9 @@ function ns:InitNameplates()
             if not ns.db then
                 return
             end
+            PruneStaleTrackedPlates(nil)
             for unitToken, plate in pairs(unitToPlate) do
-                if plate and not plate:IsForbidden() and UnitExists(unitToken) then
+                if plate and not plate:IsForbidden() and IsValidNameplateUnit(unitToken, plate) then
                     local overlay = plateOverlays[plate]
                     if overlay then
                         if overlay.isNameOnly then
@@ -1379,8 +1783,9 @@ function ns:InitNameplates()
                 end
             end
         elseif event == "RAID_TARGET_UPDATE" then
+            PruneStaleTrackedPlates(nil)
             for unitToken, plate in pairs(unitToPlate) do
-                if plate and not plate:IsForbidden() and UnitExists(unitToken) then
+                if plate and not plate:IsForbidden() and IsValidNameplateUnit(unitToken, plate) then
                     local overlay = plateOverlays[plate]
                     if overlay then
                         pcall(UpdateRaidIcon, overlay, unitToken)
@@ -1398,11 +1803,15 @@ function ns:InitNameplates()
             or event == "UNIT_SPELLCAST_INTERRUPTED"
             or event == "UNIT_SPELLCAST_CHANNEL_STOP"
         then
-            local _, overlay = GetPlateAndOverlayForUnit(arg1)
-            if overlay and ns.db then
-                local ok, err = pcall(UpdateCastBar, overlay, arg1, ns.db)
-                if not ok then
-                    ns.lastError = tostring(err)
+            local plate, overlay = GetPlateAndOverlayForUnit(arg1)
+            if plate and overlay and ns.db then
+                if not IsValidNameplateUnit(arg1, plate) then
+                    ReleasePlateOverlay(plate, arg1)
+                else
+                    local ok, err = pcall(UpdateCastBar, overlay, arg1, ns.db)
+                    if not ok then
+                        ns.lastError = tostring(err)
+                    end
                 end
             end
         end
