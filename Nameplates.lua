@@ -493,6 +493,10 @@ local function ResetOverlayVisuals(overlay)
         overlay.subtitleText:SetText("")
         overlay.subtitleText:Hide()
     end
+    if overlay.questText then
+        overlay.questText:SetText("")
+        overlay.questText:Hide()
+    end
     if overlay.healthText then
         overlay.healthText:SetText("")
         overlay.healthText:Hide()
@@ -719,6 +723,15 @@ local function CreateOverlay(plate)
     overlay.healthText = healthText
     overlay.nameText = nameText
     overlay.levelText = levelText
+    local questText = overlay:CreateFontString(nil, "OVERLAY")
+    questText:SetFont(FONT_PATH, 10, "OUTLINE")
+    questText:SetJustifyH("LEFT")
+    questText:SetWordWrap(false)
+    questText:SetShadowOffset(1, -1)
+    questText:SetShadowColor(0, 0, 0, 0.90)
+    questText:SetTextColor(1.00, 0.86, 0.25, 1)
+    questText:Hide()
+    overlay.questText = questText
     overlay.subtitleText = subtitleText
     overlay.targetArrowLeft = targetArrowLeft
     overlay.targetArrowRight = targetArrowRight
@@ -1094,6 +1107,27 @@ local function UpdateLevelTag(overlay, unit, db, isNameOnly)
     return true
 end
 
+local questAPIRegistered = false
+local function ResolveQuestProgress(unit)
+    local api = _G.WoWQuestsAPI
+    if type(api) ~= "table" or type(api.GetUnitQuestText) ~= "function" then
+        return nil
+    end
+    if not questAPIRegistered and type(api.RegisterCallback) == "function" then
+        questAPIRegistered = true
+        pcall(api.RegisterCallback, function()
+            if ns.RefreshAllNameplates then
+                ns:RefreshAllNameplates()
+            end
+        end)
+    end
+    local ok, text = pcall(api.GetUnitQuestText, unit)
+    if ok and ns:CanAccess(text) and type(text) == "string" and text ~= "" then
+        return text
+    end
+    return nil
+end
+
 local function UpdateNameAndLayout(overlay, unit, db)
     local isNameOnly = ShouldUseNameOnlyMode(unit, db)
     overlay.isNameOnly = isNameOnly
@@ -1172,6 +1206,10 @@ local function UpdateNameAndLayout(overlay, unit, db)
             overlay.castBar:SetPoint("TOP", overlay.nameText, "BOTTOM", 0, -4)
         end
 
+        if overlay.questText then
+            overlay.questText:SetText("")
+            overlay.questText:Hide()
+        end
         overlay.targetArrowLeft:SetPoint("RIGHT", overlay.nameText, "LEFT", -4, 0)
         overlay.targetArrowRight:SetPoint("LEFT", overlay.nameText, "RIGHT", 4, 0)
         overlay.raidIcon:SetPoint("BOTTOM", overlay.nameText, "TOP", 0, 3)
@@ -1212,6 +1250,19 @@ local function UpdateNameAndLayout(overlay, unit, db)
             overlay.levelText:SetPoint("RIGHT", overlay.nameText, "LEFT", -4, 0)
         end
 
+        if overlay.questText then
+            overlay.questText:ClearAllPoints()
+            local qProg = (not isPlayerClean) and ResolveQuestProgress(unit) or nil
+            if qProg then
+                overlay.questText:SetFont(FONT_PATH, math.max(9, nameSize - 1), "OUTLINE")
+                overlay.questText:SetText(qProg)
+                overlay.questText:SetPoint("LEFT", overlay.nameText, "RIGHT", 5, 0)
+                overlay.questText:Show()
+            else
+                overlay.questText:SetText("")
+                overlay.questText:Hide()
+            end
+        end
         overlay.targetArrowLeft:SetPoint("RIGHT", overlay.healthBar, "LEFT", -5, 0)
         overlay.targetArrowRight:SetPoint("LEFT", overlay.healthBar, "RIGHT", 5, 0)
         overlay.raidIcon:SetPoint("BOTTOM", overlay.nameText, "TOP", 0, 3)
