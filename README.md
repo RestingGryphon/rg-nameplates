@@ -2,6 +2,13 @@
 
 Clean, high-visibility player and enemy nameplates for **WoW Classic Forever**, with color-coded NPC role subtitles and live quest progress.
 
+
+## Screenshots
+
+| Enemy Nameplate & Quest Progress | Color-Coded NPC Roles |
+| :---: | :---: |
+| ![Enemy Nameplate with Quest Progress](assets/enemy-quest-progress.png) | ![Color-Coded NPC Role Subtitles](assets/npc-roles.png) |
+
 ## Features
 
 - Crisp, easy-to-read health bars, levels, cast bars, and target indicators.
