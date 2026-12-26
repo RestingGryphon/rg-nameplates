@@ -514,8 +514,11 @@ local function BuildOptionsPanel()
 
     -- Register with modern Settings API (1.15.x / 10.x-12.x) or legacy InterfaceOptions
     if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
-        local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
-        Settings.RegisterAddOnCategory(category)
+        local rgParent = GetRGParentCategory()
+        local category = (rgParent and Settings.RegisterCanvasLayoutSubcategory) and Settings.RegisterCanvasLayoutSubcategory(rgParent, panel, "Simple Nameplates") or Settings.RegisterCanvasLayoutCategory(panel, "RG's Simple Nameplates")
+        if not rgParent then
+            Settings.RegisterAddOnCategory(category)
+        end
         if category and category.GetID then
             optionsCategoryID = category:GetID()
         elseif category then
