@@ -137,7 +137,7 @@ end
 
 function ns:Print(msg)
     if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
-        DEFAULT_CHAT_FRAME:AddMessage("|cff33d6ffWoW Nameplates:|r " .. tostring(msg))
+        DEFAULT_CHAT_FRAME:AddMessage("|cff33d6ffRG's Simple Nameplates:|r " .. tostring(msg))
     end
 end
 

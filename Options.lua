@@ -215,7 +215,7 @@ local function BuildOptionsPanel()
     end
 
     local panel = CreateFrame("Frame")
-    panel.name = "WoW Nameplates"
+    panel.name = "RG's Simple Nameplates"
 
     local scrollFrame = CreateFrame("ScrollFrame", nil, panel)
     scrollFrame:SetPoint("TOPLEFT", panel, "TOPLEFT", 6, -6)
@@ -236,7 +236,7 @@ local function BuildOptionsPanel()
     -- Header
     local title = content:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", content, "TOPLEFT", 12, -10)
-    title:SetText("WoW Nameplates  |cff999999v" .. ns.VERSION .. "|r")
+    title:SetText("RG's Simple Nameplates  |cff999999v" .. ns.VERSION .. "|r")
 
     local subtitle = content:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     subtitle:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
