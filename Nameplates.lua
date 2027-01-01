@@ -571,6 +571,26 @@ local function EnsureAuraContainerLoaded()
     end
 end
 
+local auraDurationFormatter = nil
+local function GetAuraDurationFormatter()
+    if auraDurationFormatter ~= nil then return auraDurationFormatter end
+    if C_StringUtil and C_StringUtil.CreateNumericRuleFormatter and Enum and Enum.NumericRuleFormatRounding then
+        local ok, fmt = pcall(C_StringUtil.CreateNumericRuleFormatter)
+        if ok and fmt and fmt.SetBreakpoints then
+            local okB = pcall(fmt.SetBreakpoints, fmt, {
+                { threshold = 0, format = "%d", step = 1, rounding = Enum.NumericRuleFormatRounding.Up },
+                { threshold = 60, format = ">60", step = 60, rounding = Enum.NumericRuleFormatRounding.Down },
+            })
+            if okB then
+                auraDurationFormatter = fmt
+                return fmt
+            end
+        end
+    end
+    auraDurationFormatter = false
+    return false
+end
+
 local function InitPlateDebuffButton(button)
     button:SetSize(20, 20)
     local bg = button:CreateTexture(nil, "BACKGROUND")
@@ -585,8 +605,23 @@ local function InitPlateDebuffButton(button)
     local cd = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
     cd:SetAllPoints(icon)
     cd:SetReverse(true)
-    cd:SetHideCountdownNumbers(false)
-    pcall(button.SetDurationCooldown, button, cd)
+    local durFmt = GetAuraDurationFormatter()
+    if durFmt and button.SetDurationText then
+        cd:SetHideCountdownNumbers(true)
+        pcall(button.SetDurationCooldown, button, cd)
+        local dt = cd:CreateFontString(nil, "OVERLAY")
+        dt:SetFont(FONT_PATH, 9, "OUTLINE")
+        dt:SetPoint("CENTER", button, "CENTER", 0, 0)
+        dt:SetTextColor(1, 1, 1, 1)
+        pcall(button.SetDurationText, button, dt, { textFormatter = durFmt })
+    else
+        cd:SetHideCountdownNumbers(false)
+        if cd.GetRegions then
+            local r = cd:GetRegions()
+            if r and r.SetFont then pcall(r.SetFont, r, FONT_PATH, 9, "OUTLINE") end
+        end
+        pcall(button.SetDurationCooldown, button, cd)
+    end
     local count = button:CreateFontString(nil, "OVERLAY")
     count:SetFont(FONT_PATH, 9, "OUTLINE")
     count:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 1)
