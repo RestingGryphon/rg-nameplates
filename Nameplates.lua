@@ -481,6 +481,7 @@ local function ResetOverlayVisuals(overlay)
     end
     overlay.isNameOnly = false
     StopCastBar(overlay)
+    if overlay.auraContainer then overlay.auraContainer:Hide() end
 
     if overlay.nameText then
         overlay.nameText:SetText("")
@@ -561,6 +562,60 @@ ReleasePlateOverlay = function(plate, expectedUnit)
     overlay.releasing = false
 end
 
+local function EnsureAuraContainerLoaded()
+    if C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.LoadAddOn then
+        local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, "Blizzard_AuraContainer")
+        if not (ok and loaded) then
+            pcall(C_AddOns.LoadAddOn, "Blizzard_AuraContainer")
+        end
+    end
+end
+
+local function InitPlateDebuffButton(button)
+    button:SetSize(20, 20)
+    local bg = button:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(button)
+    bg:SetTexture("Interface\\BUTTONS\\WHITE8X8")
+    bg:SetVertexColor(0.85, 0.22, 0.22, 0.95)
+    local icon = button:CreateTexture(nil, "ARTWORK")
+    icon:SetPoint("TOPLEFT", button, "TOPLEFT", 1, -1)
+    icon:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -1, 1)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    pcall(button.SetIcon, button, icon)
+    local cd = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+    cd:SetAllPoints(icon)
+    cd:SetReverse(true)
+    cd:SetHideCountdownNumbers(false)
+    pcall(button.SetDurationCooldown, button, cd)
+    local count = button:CreateFontString(nil, "OVERLAY")
+    count:SetFont(FONT_PATH, 9, "OUTLINE")
+    count:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 0, 1)
+    count:SetTextColor(1, 1, 1, 1)
+    if button.SetApplicationCount then
+        pcall(button.SetApplicationCount, button, count, {})
+    end
+end
+
+local function CreateOverlayAuraContainer(overlay, hb)
+    EnsureAuraContainerLoaded()
+    local okC, container = pcall(CreateFrame, "AuraContainer", nil, overlay, "CustomAuraContainerTemplate")
+    if not okC or not container then
+        return nil
+    end
+    container:SetPoint("BOTTOMLEFT", hb, "TOPLEFT", 0, 16)
+    container:SetSize(1, 1)
+    container:SetFrameLevel((overlay:GetFrameLevel() or 1) + 4)
+    if container.AddAuraGroup then
+        pcall(container.AddAuraGroup, container, "debuffs", "HARMFUL|PLAYER", {
+            maxFrameCount = 8,
+            initializeFrame = InitPlateDebuffButton,
+        })
+    end
+    container:Hide()
+    return container
+end
+
+
 local function CreateOverlay(plate)
     local overlay = CreateFrame("Frame", nil, plate)
     overlay:EnableMouse(false)
@@ -580,6 +635,7 @@ local function CreateOverlay(plate)
     hb:SetSize(132, 13)
     hb:SetMinMaxValues(0, 1)
     hb:SetValue(1)
+    overlay.auraContainer = CreateOverlayAuraContainer(overlay, hb)
 
     local hbBg = hb:CreateTexture(nil, "BACKGROUND")
     hbBg:SetAllPoints(hb)
@@ -1213,8 +1269,17 @@ local function UpdateNameAndLayout(overlay, unit, db)
         overlay.targetArrowLeft:SetPoint("RIGHT", overlay.nameText, "LEFT", -4, 0)
         overlay.targetArrowRight:SetPoint("LEFT", overlay.nameText, "RIGHT", 4, 0)
         overlay.raidIcon:SetPoint("BOTTOM", overlay.nameText, "TOP", 0, 3)
+        if overlay.auraContainer then overlay.auraContainer:Hide() end
     else
         overlay.healthBar:Show()
+        if overlay.auraContainer then
+            if db.showDebuffs ~= false and unit then
+                if overlay.auraContainer.SetUnit then pcall(overlay.auraContainer.SetUnit, overlay.auraContainer, unit) end
+                overlay.auraContainer:Show()
+            else
+                overlay.auraContainer:Hide()
+            end
+        end
         overlay.nameText:SetFont(FONT_PATH, nameSize, "OUTLINE")
         overlay.nameText:SetWidth(0)
         if ns:IsSecret(rawName) or rawName ~= nil then

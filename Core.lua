@@ -16,6 +16,7 @@ ns.DEFAULTS = {
     nameFontSize = 11,
     subtitleFontSize = 10,
     healthFontSize = 9,
+    showDebuffs = true,
     showHealthText = "PERCENT", -- "NONE" | "PERCENT" | "CURRENT" | "BOTH"
     showLevel = true,
     classColorPlayers = true,
